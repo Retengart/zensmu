@@ -10,9 +10,9 @@ use zensmu_core::ops::apu::{
     APU_SOC_TDC_MIN_A, APU_SOC_TDC_SOFT_MAX_A,
 };
 use zensmu_core::ops::pbo::{
-    PboSetRequest, PboStatus, EDC_MAX_A, EDC_MIN_A, EDC_SOFT_MAX_A, FMAX_MAX_MHZ, FMAX_MIN_MHZ,
-    PPT_MAX_W, PPT_MIN_W, PPT_SOFT_MAX_W, SCALAR_MAX, SCALAR_MIN, SCALAR_SOFT_MAX, TCTL_MAX_C,
-    TCTL_MIN_C, TDC_MAX_A, TDC_MIN_A, TDC_SOFT_MAX_A,
+    tctl_max_c_for, PboSetRequest, PboStatus, EDC_MAX_A, EDC_MIN_A, EDC_SOFT_MAX_A, FMAX_MAX_MHZ,
+    FMAX_MIN_MHZ, PPT_MAX_W, PPT_MIN_W, PPT_SOFT_MAX_W, SCALAR_MAX, SCALAR_MIN, SCALAR_SOFT_MAX,
+    TCTL_MIN_C, TCTL_SOFT_MAX_C, TDC_MAX_A, TDC_MIN_A, TDC_SOFT_MAX_A,
 };
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::types::{ApuPowerMode, CurveShaperState};
@@ -127,7 +127,7 @@ impl PboEditorState {
             self.tctl_dirty,
             snap.tctl_limit_c,
             TCTL_MIN_C,
-            TCTL_MAX_C,
+            tctl_max_c_for(snap.codename),
         );
     }
 
@@ -165,12 +165,13 @@ impl PboEditorState {
     }
 
     pub fn build_request_for(&self, caps: &CpuCapabilities) -> PboSetRequest {
+        let tctl_max = tctl_max_c_for(caps.codename);
         PboSetRequest {
             ppt_w: (self.ppt_enabled && caps.set_ppt.is_some()).then_some(self.ppt_w),
             tdc_a: (self.tdc_enabled && caps.set_tdc.is_some()).then_some(self.tdc_a),
             edc_a: (self.edc_enabled && caps.set_edc.is_some()).then_some(self.edc_a),
             tctl_c: (self.tctl_enabled && caps.set_tctl.is_some())
-                .then_some(self.tctl_c.min(TCTL_MAX_C)),
+                .then_some(self.tctl_c.min(tctl_max)),
             scalar: (self.scalar_enabled && caps.set_pbo_scalar.is_some()).then_some(self.scalar),
             fmax_mhz: (self.fmax_enabled && caps.set_fmax.is_some()).then_some(self.fmax_mhz),
         }
@@ -191,6 +192,7 @@ impl PboEditorState {
         req.ppt_w.is_some_and(|v| v > PPT_SOFT_MAX_W)
             || req.tdc_a.is_some_and(|v| v > TDC_SOFT_MAX_A)
             || req.edc_a.is_some_and(|v| v > EDC_SOFT_MAX_A)
+            || req.tctl_c.is_some_and(|v| v > TCTL_SOFT_MAX_C)
             || req.scalar.is_some_and(|v| v > SCALAR_SOFT_MAX)
     }
 }

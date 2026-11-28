@@ -5,7 +5,8 @@ use crate::safety::bounds::{
     validate_apu_fast_watts, validate_apu_soc_edc_amps, validate_apu_soc_tdc_amps,
     validate_apu_time_secs, validate_apu_watts, validate_co_margin, validate_edc_amps,
     validate_fmax_mhz, validate_igpu_co_margin, validate_pbo_scalar_checked, validate_ppt_watts,
-    validate_shaper_margin, validate_skin_temp_celsius, validate_tctl_celsius, validate_tdc_amps,
+    validate_shaper_margin, validate_skin_temp_celsius, validate_tctl_celsius_for,
+    validate_tdc_amps,
 };
 use crate::types::{ApuPowerMode, Codename};
 
@@ -132,7 +133,7 @@ impl Profile {
             }
             if let Some(tctl) = pbo.tctl_c {
                 require_cap(caps.set_tctl.is_some(), "pbo_tctl", codename)?;
-                validate_tctl_celsius(tctl, allow_extreme)?;
+                validate_tctl_celsius_for(codename, tctl, allow_extreme)?;
             }
             if let Some(scalar) = pbo.scalar {
                 require_cap(caps.set_pbo_scalar.is_some(), "pbo_scalar", codename)?;

@@ -413,4 +413,18 @@ fn validate_for_matches_live_op_bounds_on_edge_cases() {
         p.validate_for(Codename::GraniteRidge, 8, true),
         Err(Error::OutOfBounds { .. })
     ));
+
+    // Mobile APU (Cezanne 5800H) factory 100°C Tctl & skin temps validate with allow_extreme
+    // (required for snapshot restore/persist on laptops with 100–105°C TjMax).
+    let mut cez_snap = SmuStateSnapshot::new(Codename::Cezanne, 8);
+    cez_snap.ppt_w = Some(88);
+    cez_snap.tctl_c = Some(100);
+    cez_snap.apu_skin_temp_c = Some(100);
+    cez_snap.dgpu_skin_temp_c = Some(100);
+    let cez_profile = Profile::from_snapshot(&cez_snap);
+    assert!(matches!(
+        cez_profile.validate_for(Codename::Cezanne, 8, false),
+        Err(Error::ExtremeValueBlocked { .. })
+    ));
+    assert!(cez_profile.validate_for(Codename::Cezanne, 8, true).is_ok());
 }

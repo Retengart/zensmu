@@ -99,7 +99,7 @@ pub struct CpuCapabilities {
     pub set_co_per_core: Option<DualOpcode>,
     pub set_co_all_cores: Option<DualOpcode>,
     pub get_igpu_co: Option<OpcodeSpec>,
-    pub set_igpu_co: Option<OpcodeSpec>,
+    pub set_igpu_co: Option<DualOpcode>,
 
     // Curve Shaper (Zen 5)
     pub get_curve_shaper: Option<OpcodeSpec>,
@@ -224,7 +224,7 @@ fn zen4_desktop(codename: Codename) -> CpuCapabilities {
         set_co_per_core: Some(DualOpcode::rsmu_then_mp1(0x06, 0x35)),
         set_co_all_cores: Some(DualOpcode::rsmu_then_mp1(0x07, 0x36)),
         get_igpu_co: Some(OpcodeSpec::rsmu(0xD7)),
-        set_igpu_co: Some(OpcodeSpec::rsmu(0xA7)),
+        set_igpu_co: Some(DualOpcode::rsmu_only(0xA7)),
 
         // Curve Shaper is Zen 5 only
         get_curve_shaper: None,
@@ -568,8 +568,9 @@ fn apu1_base(codename: Codename) -> CpuCapabilities {
         } else {
             None
         },
+        // Cezanne supports RSMU 0x53 (ZenStates-Core) and MP1 0x64 (RyzenAdj).
         set_igpu_co: if codename == Codename::Cezanne {
-            Some(OpcodeSpec::rsmu(0x53))
+            Some(DualOpcode::rsmu_then_mp1(0x53, 0x64))
         } else {
             None
         },
@@ -644,7 +645,7 @@ fn apu1_phoenix(codename: Codename) -> CpuCapabilities {
     caps.set_co_per_core = Some(DualOpcode::rsmu_then_mp1(0x53, 0x4B));
     caps.set_co_all_cores = Some(DualOpcode::rsmu_then_mp1(0x5D, 0x4C));
     caps.get_igpu_co = Some(OpcodeSpec::rsmu(0x20));
-    caps.set_igpu_co = Some(OpcodeSpec::rsmu(0x1F));
+    caps.set_igpu_co = Some(DualOpcode::rsmu_only(0x1F));
     caps.set_pbo_scalar = Some(DualOpcode::rsmu_then_mp1(0x3E, 0x63));
     caps.set_fmax = Some(OpcodeSpec::rsmu(0x47));
     caps.get_expo_active = Some(OpcodeSpec::rsmu(0xDB));
@@ -666,7 +667,7 @@ fn apu1_rembrandt(codename: Codename) -> CpuCapabilities {
     });
     caps.get_co_per_core = Some(OpcodeSpec::rsmu(0x2F));
     caps.get_igpu_co = Some(OpcodeSpec::rsmu(0x30));
-    caps.set_igpu_co = Some(OpcodeSpec::rsmu(0xB7));
+    caps.set_igpu_co = Some(DualOpcode::rsmu_only(0xB7));
     caps
 }
 
@@ -702,231 +703,4 @@ fn apu1_strix_halo(codename: Codename) -> CpuCapabilities {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn granite_ridge_opcodes_match_zen5_spec() {
-        let caps = capabilities_for(Codename::GraniteRidge).unwrap();
-        assert_eq!(caps.get_co_per_core, Some(OpcodeSpec::rsmu(0xD5)));
-        assert_eq!(
-            caps.set_co_per_core,
-            Some(DualOpcode::rsmu_then_mp1(0x06, 0x35))
-        );
-        assert_eq!(
-            caps.set_co_all_cores,
-            Some(DualOpcode::rsmu_then_mp1(0x07, 0x36))
-        );
-        assert_eq!(caps.get_curve_shaper, Some(OpcodeSpec::rsmu(0x84)));
-        assert_eq!(caps.set_curve_shaper, Some(OpcodeSpec::rsmu(0xA6)));
-        assert_eq!(caps.set_ppt, Some(DualOpcode::rsmu_then_mp1(0x56, 0x3E)));
-        assert_eq!(caps.set_tdc, Some(DualOpcode::rsmu_then_mp1(0x57, 0x3C)));
-        assert_eq!(caps.set_edc, Some(DualOpcode::rsmu_then_mp1(0x58, 0x3D)));
-        assert_eq!(caps.set_tctl, Some(DualOpcode::rsmu_then_mp1(0x59, 0x3F)));
-        assert_eq!(caps.rsp_addrs.rsmu_rsp, Some(0x03B1_0570));
-    }
-
-    #[test]
-    fn raphael_has_no_curve_shaper() {
-        let caps = capabilities_for(Codename::Raphael).unwrap();
-        assert!(caps.get_curve_shaper.is_none());
-        assert!(caps.set_curve_shaper.is_none());
-        assert_eq!(caps.get_co_per_core, Some(OpcodeSpec::rsmu(0xD5)));
-    }
-
-    #[test]
-    fn unknown_codename_returns_none() {
-        assert!(capabilities_for(Codename::Undefined).is_none());
-        assert!(capabilities_for(Codename::Naples).is_none());
-    }
-
-    #[test]
-    fn cezanne_and_extended_zen_profiles_have_verified_opcodes() {
-        let cez = capabilities_for(Codename::Cezanne).unwrap();
-        assert_eq!(cez.get_igpu_co, Some(OpcodeSpec::rsmu(0xC6)));
-
-        let vg = capabilities_for(Codename::VanGogh).unwrap();
-        assert!(vg.is_family_17h);
-        assert_eq!(vg.rsp_addrs.mp1_rsp, Some(0x03B1_0578));
-        assert_eq!(vg.set_co_per_core, Some(DualOpcode::mp1_only(0x4B)));
-        assert_eq!(vg.set_co_all_cores, Some(DualOpcode::mp1_only(0x4C)));
-
-        let pic = capabilities_for(Codename::Picasso).unwrap();
-        assert_eq!(
-            pic.set_stapm_limit,
-            Some(DualOpcode::mp1_then_rsmu(0x1A, 0x2E))
-        );
-        assert_eq!(
-            pic.set_apu_slow_limit,
-            Some(DualOpcode::mp1_then_rsmu(0x54, 0x75))
-        );
-        assert_eq!(pic.get_fmax, Some(OpcodeSpec::rsmu(0x86)));
-
-        let pr = capabilities_for(Codename::PinnacleRidge).unwrap();
-        assert_eq!(pr.rsp_addrs.rsmu_rsp, Some(0x03B1_0568));
-        assert_eq!(pr.set_ppt, Some(DualOpcode::rsmu_only(0x64)));
-
-        let cf = capabilities_for(Codename::Colfax).unwrap();
-        assert_eq!(cf.set_tdc, Some(DualOpcode::rsmu_only(0x6B)));
-        assert_eq!(cf.get_pbo_scalar, Some(OpcodeSpec::rsmu(0x70)));
-
-        let sr = capabilities_for(Codename::SummitRidge).unwrap();
-        assert_eq!(sr.set_ppt, Some(DualOpcode::rsmu_then_mp1(0x58, 0x31)));
-        assert_eq!(sr.set_edc, Some(DualOpcode::mp1_only(0x2A)));
-        assert_eq!(sr.get_sustained_power_thm, Some(OpcodeSpec::rsmu(0x5F)));
-    }
-
-    #[test]
-    fn sustained_power_and_thm_opcodes_match_platform_profiles() {
-        assert_eq!(
-            capabilities_for(Codename::SummitRidge)
-                .unwrap()
-                .get_sustained_power_thm,
-            Some(OpcodeSpec::rsmu(0x5F))
-        );
-        assert_eq!(
-            capabilities_for(Codename::ThreadRipper)
-                .unwrap()
-                .get_sustained_power_thm,
-            Some(OpcodeSpec::rsmu(0x5F))
-        );
-        for codename in [
-            Codename::Matisse,
-            Codename::CastlePeak,
-            Codename::Vermeer,
-            Codename::Chagall,
-            Codename::Raphael,
-            Codename::StormPeak,
-            Codename::GraniteRidge,
-        ] {
-            assert_eq!(
-                capabilities_for(codename).unwrap().get_sustained_power_thm,
-                Some(OpcodeSpec::mp1(0x23)),
-                "{codename:?}"
-            );
-        }
-        for codename in [
-            Codename::RavenRidge,
-            Codename::RavenRidge2,
-            Codename::Dali,
-            Codename::Picasso,
-        ] {
-            assert_eq!(
-                capabilities_for(codename).unwrap().get_sustained_power_thm,
-                Some(OpcodeSpec::mp1(0x43)),
-                "{codename:?}"
-            );
-        }
-        for codename in [Codename::Renoir, Codename::Lucienne, Codename::Cezanne] {
-            assert_eq!(
-                capabilities_for(codename).unwrap().get_sustained_power_thm,
-                Some(OpcodeSpec::mp1(0x5B)),
-                "{codename:?}"
-            );
-        }
-        assert_eq!(
-            capabilities_for(Codename::VanGogh)
-                .unwrap()
-                .get_sustained_power_thm,
-            Some(OpcodeSpec::mp1(0x54))
-        );
-        for codename in [
-            Codename::Phoenix,
-            Codename::HawkPoint,
-            Codename::Rembrandt,
-            Codename::StrixPoint,
-            Codename::StrixHalo,
-        ] {
-            assert_eq!(
-                capabilities_for(codename).unwrap().get_sustained_power_thm,
-                Some(OpcodeSpec::mp1(0x5F)),
-                "{codename:?}"
-            );
-        }
-        assert_eq!(
-            capabilities_for(Codename::PinnacleRidge)
-                .unwrap()
-                .get_sustained_power_thm,
-            None
-        );
-        assert_eq!(
-            capabilities_for(Codename::Colfax)
-                .unwrap()
-                .get_sustained_power_thm,
-            None
-        );
-    }
-
-    #[test]
-    fn strix_point_and_strix_halo_profiles_match_zen5_apu_spec() {
-        let sp = capabilities_for(Codename::StrixPoint).unwrap();
-        assert!(!sp.is_family_17h);
-        assert_eq!(sp.rsp_addrs.rsmu_rsp, Some(0x03B1_0A80));
-        assert_eq!(sp.rsp_addrs.mp1_rsp, Some(0x03B1_0978));
-        assert_eq!(
-            sp.co_bounds,
-            Some(CoBounds {
-                min: -50,
-                max: 50,
-                soft_min: -35,
-            })
-        );
-        assert_eq!(sp.get_co_per_core, Some(OpcodeSpec::rsmu(0xAF)));
-        assert_eq!(
-            sp.set_co_per_core,
-            Some(DualOpcode::rsmu_then_mp1(0x53, 0x4B))
-        );
-        assert_eq!(
-            sp.set_co_all_cores,
-            Some(DualOpcode::rsmu_then_mp1(0x5D, 0x4C))
-        );
-        assert_eq!(sp.get_igpu_co, Some(OpcodeSpec::rsmu(0x20)));
-        assert_eq!(sp.set_igpu_co, Some(OpcodeSpec::rsmu(0x1F)));
-        assert!(sp.get_curve_shaper.is_none());
-        assert!(sp.set_curve_shaper.is_none());
-        assert!(sp.set_stapm_limit.is_some());
-        assert!(sp.set_apu_skin_temp.is_some());
-
-        // Strix Halo (verified against Ryzen AI Max+ 395 reports, issues #1 & #2):
-        // RSMU 0xAF returns bogus 525 across all cores so get_co_per_core is disabled;
-        // CO writes prefer MP1 0x4C/0x4B with RSMU 0x5D/0x53 fallback.
-        let sh = capabilities_for(Codename::StrixHalo).unwrap();
-        assert!(!sh.is_family_17h);
-        assert_eq!(sh.rsp_addrs.rsmu_rsp, Some(0x03B1_0A80));
-        assert_eq!(sh.rsp_addrs.mp1_rsp, Some(0x03B1_0978));
-        assert_eq!(
-            sh.co_bounds,
-            Some(CoBounds {
-                min: -50,
-                max: 50,
-                soft_min: -35,
-            })
-        );
-        assert_eq!(sh.get_co_per_core, None);
-        assert_eq!(
-            sh.set_co_per_core,
-            Some(DualOpcode::mp1_then_rsmu(0x4B, 0x53))
-        );
-        assert_eq!(
-            sh.set_co_all_cores,
-            Some(DualOpcode::mp1_then_rsmu(0x4C, 0x5D))
-        );
-        assert_eq!(
-            sh.set_apu_slow_limit,
-            Some(DualOpcode::mp1_then_rsmu(0x23, 0x34))
-        );
-        assert_eq!(sh.get_igpu_co, Some(OpcodeSpec::rsmu(0x20)));
-        assert_eq!(sh.set_igpu_co, Some(OpcodeSpec::rsmu(0x1F)));
-        assert_eq!(sh.get_pbo_scalar, Some(OpcodeSpec::rsmu(0x0F)));
-        assert_eq!(sh.get_fmax, Some(OpcodeSpec::rsmu(0x42)));
-        assert_eq!(sh.get_fused_ppt, Some(OpcodeSpec::rsmu(0x11)));
-        assert_eq!(sh.get_fused_vdd_tdc, Some(OpcodeSpec::rsmu(0x15)));
-        assert_eq!(sh.get_sustained_power_thm, Some(OpcodeSpec::mp1(0x5F)));
-        assert_eq!(sh.get_is_overclockable, Some(OpcodeSpec::rsmu(0x82)));
-        assert_eq!(sh.get_perf_data, Some(OpcodeSpec::rsmu(0x0B)));
-        assert!(sh.get_curve_shaper.is_none());
-        assert!(sh.set_curve_shaper.is_none());
-        assert!(sh.set_stapm_limit.is_some());
-        assert!(sh.set_apu_skin_temp.is_some());
-    }
-}
+mod tests;

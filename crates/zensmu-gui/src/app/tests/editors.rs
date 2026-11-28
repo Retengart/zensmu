@@ -242,6 +242,21 @@ fn pbo_editor_respects_dirty_flags_clamps_full_bounds_and_resyncs() {
     pbo.clear_dirty();
     pbo.sync_from_telemetry(&snap);
     assert_eq!(pbo.ppt_w, 1000);
+
+    // Mobile APU (Cezanne 5800H) preserves live 100°C Tctl without clamping to 95°C
+    // and marks it as extreme (> 95°C soft ceiling).
+    let mut cez_pbo = PboEditorState::default();
+    let mut cez_snap = snap.clone();
+    cez_snap.codename = Codename::Cezanne;
+    cez_snap.ppt_limit_w = Some(88.0);
+    cez_snap.tdc_limit_a = Some(58.0);
+    cez_snap.edc_limit_a = Some(110.0);
+    cez_snap.tctl_limit_c = Some(100.0);
+    cez_pbo.sync_from_telemetry(&cez_snap);
+    assert_eq!(cez_pbo.tctl_c, 100);
+    let cez_caps = capabilities_for(Codename::Cezanne).unwrap();
+    assert_eq!(cez_pbo.build_request_for(&cez_caps).tctl_c, Some(100));
+    assert!(cez_pbo.has_any_extreme_for(&cez_caps));
 }
 
 #[test]

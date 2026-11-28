@@ -293,7 +293,7 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect) {
         help_entry("u", "Undo / discard all staged changes"),
         help_entry(
             "x",
-            "Toggle Allow Extreme (hard bounds & 95°C Tctl always enforced)",
+            "Toggle Allow Extreme (hard bounds & Tctl ceiling always enforced)",
         ),
         help_entry(
             "a / Enter",

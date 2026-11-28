@@ -14,9 +14,9 @@ use crate::views::widgets::{
 use apu::render_apu_dptc_card;
 use eframe::egui::{self, RichText, Ui};
 use zensmu_core::ops::pbo::{
-    EDC_MAX_A, EDC_MIN_A, EDC_SOFT_MAX_A, FMAX_MAX_MHZ, FMAX_MIN_MHZ, PPT_MAX_W, PPT_MIN_W,
-    PPT_SOFT_MAX_W, SCALAR_MAX, SCALAR_MIN, SCALAR_SOFT_MAX, TCTL_MAX_C, TCTL_MIN_C, TDC_MAX_A,
-    TDC_MIN_A, TDC_SOFT_MAX_A,
+    tctl_max_c_for, EDC_MAX_A, EDC_MIN_A, EDC_SOFT_MAX_A, FMAX_MAX_MHZ, FMAX_MIN_MHZ, PPT_MAX_W,
+    PPT_MIN_W, PPT_SOFT_MAX_W, SCALAR_MAX, SCALAR_MIN, SCALAR_SOFT_MAX, TCTL_MIN_C,
+    TCTL_SOFT_MAX_C, TDC_MAX_A, TDC_MIN_A, TDC_SOFT_MAX_A,
 };
 
 /// Tab 4: PBO Power/Thermal Limits, Scalar, Fmax Boost Limit, and Fused Factory Limits.
@@ -24,7 +24,7 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
     render_tab_header(
         ui,
         "Precision Boost Overdrive (PBO) Limits",
-        "Configure package power, VRM current, thermal ceiling (hard max 95°C), scalar, and Fmax boost limit.",
+        "Configure package power, VRM current, thermal ceiling, scalar, and Fmax boost limit.",
     );
 
     let Some(hw) = app.hw.clone() else {
@@ -208,9 +208,10 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                     },
                 );
 
-                // Tctl Max (Hard ceiling 95C)
+                // Tctl Max (95°C desktop hard ceiling; up to 105°C on mobile APUs)
                 let tctl_supported = caps.set_tctl.is_some();
                 let tctl_live = telem.as_ref().and_then(|t| t.tctl_limit_c);
+                let tctl_max = tctl_max_c_for(hw.codename);
                 render_limit_slider_row(
                     ui,
                     LimitSliderRow {
@@ -219,13 +220,19 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         enabled: &mut app.pbo_editor.tctl_enabled,
                         value: &mut app.pbo_editor.tctl_c,
                         dirty: Some(&mut app.pbo_editor.tctl_dirty),
-                        range: TCTL_MIN_C..=TCTL_MAX_C,
+                        range: TCTL_MIN_C..=tctl_max,
                         step_by: None,
                         suffix: " °C",
                         live_display: opt_f32(tctl_live, "°C"),
                         live_is_muted: false,
                         note: if tctl_supported {
-                            "Hard safety ceiling: 95 °C (non-overridable)".into()
+                            if hw.codename.is_apu() {
+                                format!(
+                                    "Soft max ≤ {TCTL_SOFT_MAX_C} °C · hard ceiling {tctl_max} °C"
+                                )
+                            } else {
+                                format!("Hard safety ceiling: {tctl_max} °C (non-overridable)")
+                            }
                         } else {
                             capability_disabled_hint(tctl_live.is_some()).into()
                         },
@@ -302,10 +309,11 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
             });
 
         ui.add_space(10.0);
-        ui.checkbox(
-            &mut app.pbo_editor.allow_extreme,
-            "Allow Extreme PBO values (above conservative soft limits; 95°C Tctl ceiling still enforced)",
+        let tctl_ceiling = tctl_max_c_for(hw.codename);
+        let extreme_label = format!(
+            "Allow Extreme PBO values (above conservative soft limits; {tctl_ceiling}°C Tctl ceiling still enforced)"
         );
+        ui.checkbox(&mut app.pbo_editor.allow_extreme, extreme_label);
 
         if app.pbo_editor.has_any_extreme_for(caps) && !app.pbo_editor.allow_extreme {
             render_extreme_warning(

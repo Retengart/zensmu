@@ -141,11 +141,19 @@ pub(super) fn param_base_bounds_summary(
             pbo::EDC_MAX_A,
             pbo::EDC_SOFT_MAX_A
         ),
-        TuneParam::PboTctl => format!(
-            "{}..={} °C (hard ceiling)",
-            pbo::TCTL_MIN_C,
-            pbo::TCTL_MAX_C
-        ),
+        TuneParam::PboTctl => {
+            let tctl_max = pbo::tctl_max_c_for(hw.codename);
+            if hw.codename.is_apu() {
+                format!(
+                    "{}..={} °C (soft <= {} °C)",
+                    pbo::TCTL_MIN_C,
+                    tctl_max,
+                    pbo::TCTL_SOFT_MAX_C
+                )
+            } else {
+                format!("{}..={} °C (hard ceiling)", pbo::TCTL_MIN_C, tctl_max)
+            }
+        }
         TuneParam::PboScalar => format!(
             "{}..={}x (soft <= {}x)",
             pbo::SCALAR_MIN,

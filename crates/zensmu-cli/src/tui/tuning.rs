@@ -89,6 +89,7 @@ impl App {
         if !pbo_params.iter().any(|(supported, _)| *supported) {
             return;
         }
+        let tctl_max = pbo::tctl_max_c_for(hw.codename);
         let pbo_hint = match self.pbo_state.as_loaded() {
             Some(pbo) => {
                 let mut parts = Vec::new();
@@ -99,12 +100,12 @@ impl App {
                     parts.push(format!("TjMax {tjmax}°C"));
                 }
                 if parts.is_empty() {
-                    format!("Tctl max {}°C", pbo::TCTL_MAX_C)
+                    format!("Tctl max {tctl_max}°C")
                 } else {
                     parts.join(" · ")
                 }
             }
-            None => format!("Tctl max {}°C", pbo::TCTL_MAX_C),
+            None => format!("Tctl max {tctl_max}°C"),
         };
         rows.push(TuneRow::SectionHeader(
             TuneSection::Pbo.title().to_string(),
@@ -307,7 +308,10 @@ impl App {
             TuneParam::PboPpt => (pbo::PPT_MIN_W as i32, pbo::PPT_MAX_W as i32),
             TuneParam::PboTdc => (pbo::TDC_MIN_A as i32, pbo::TDC_MAX_A as i32),
             TuneParam::PboEdc => (pbo::EDC_MIN_A as i32, pbo::EDC_MAX_A as i32),
-            TuneParam::PboTctl => (pbo::TCTL_MIN_C as i32, pbo::TCTL_MAX_C as i32),
+            TuneParam::PboTctl => (
+                pbo::TCTL_MIN_C as i32,
+                pbo::tctl_max_c_for(hw.codename) as i32,
+            ),
             TuneParam::PboScalar => (pbo::SCALAR_MIN as i32, pbo::SCALAR_MAX as i32),
             TuneParam::PboFmax => (pbo::FMAX_MIN_MHZ as i32, pbo::FMAX_MAX_MHZ as i32),
             TuneParam::ApuStapm
@@ -369,7 +373,7 @@ impl App {
             TuneParam::PboPpt => v > pbo::PPT_SOFT_MAX_W as i32,
             TuneParam::PboTdc => v > pbo::TDC_SOFT_MAX_A as i32,
             TuneParam::PboEdc => v > pbo::EDC_SOFT_MAX_A as i32,
-            TuneParam::PboTctl => false, // hard max 95 C always enforced
+            TuneParam::PboTctl => v > pbo::TCTL_SOFT_MAX_C as i32,
             TuneParam::PboScalar => v > pbo::SCALAR_SOFT_MAX as i32,
             TuneParam::PboFmax => self
                 .pbo_state

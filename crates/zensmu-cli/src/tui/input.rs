@@ -158,7 +158,10 @@ impl App {
                 self.allow_extreme = !self.allow_extreme;
                 if self.allow_extreme {
                     self.set_flash_kind(
-                        "Allow Extreme ON (hard bounds & 95°C Tctl still enforced)",
+                        format!(
+                            "Allow Extreme ON (hard bounds & {}°C Tctl still enforced)",
+                            zensmu_core::ops::pbo::tctl_max_c_for(hw.codename)
+                        ),
                         FlashKind::Warn,
                     );
                 } else {

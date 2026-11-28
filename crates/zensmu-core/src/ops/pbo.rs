@@ -5,7 +5,7 @@ use crate::error::{Error, Result};
 use crate::hw::identity::HardwareContext;
 use crate::hw::profiles::{DualOpcode, OpcodeSpec};
 use crate::ops::co::{check_mailbox_health, send_verified};
-use crate::ops::{execute_ops, pm_table, verify_pm_limits, ExecOp};
+use crate::ops::{execute_ops, verify_pm_limits, verify_pm_limits_with_retry, ExecOp};
 use crate::safety::bounds;
 use crate::transport::SmuTransport;
 use crate::types::{Mailbox, PlannedOp, SmuArgs};
@@ -26,6 +26,10 @@ pub const EDC_SOFT_MAX_A: u32 = bounds::EDC_SOFT_MAX_A;
 
 pub const TCTL_MIN_C: u32 = bounds::TCTL_MIN_C;
 pub const TCTL_MAX_C: u32 = bounds::TCTL_MAX_C;
+pub const TCTL_SOFT_MAX_C: u32 = bounds::TCTL_SOFT_MAX_C;
+pub const APU_TCTL_MAX_C: u32 = bounds::APU_TCTL_MAX_C;
+
+pub use bounds::tctl_max_c_for;
 
 pub const SCALAR_MIN: u32 = bounds::PBO_SCALAR_MIN;
 pub const SCALAR_MAX: u32 = bounds::PBO_SCALAR_MAX;
@@ -103,6 +107,9 @@ fn query_optional(
     let Some(spec) = op else {
         return Ok(None);
     };
+    if spec.mailbox == Mailbox::Rsmu && !hw.driver.has_rsmu {
+        return Ok(None);
+    }
     match send_verified(transport, hw, spec, args) {
         Ok(out) => Ok(Some(out)),
         Err(Error::SmuRejected { .. }) => Ok(None),
@@ -116,7 +123,7 @@ fn query_optional(
 /// Any optional query that the BIOS locks or rejects is recorded as `None`
 /// while preserving all values that succeeded.
 pub fn get_pbo_status(transport: &dyn SmuTransport, hw: &HardwareContext) -> Result<PboStatus> {
-    if hw.capabilities.test_message_rsmu.is_some() {
+    if hw.driver.has_rsmu && hw.capabilities.test_message_rsmu.is_some() {
         check_mailbox_health(transport, hw, Mailbox::Rsmu)?;
     }
 
@@ -298,8 +305,9 @@ pub fn set_pbo(
             capability: "set_tctl",
             codename: codename.clone(),
         })?;
-        // Hard ceiling of 95 C (never overridden by allow_extreme).
-        bounds::validate_tctl_celsius(tctl_c, false)?;
+        // Hard ceiling is 95 C on desktop (non-overridable) and 105 C on mobile APUs
+        // (soft max 95 C, requiring allow_extreme above 95 C).
+        bounds::validate_tctl_celsius_for(hw.codename, tctl_c, allow_extreme)?;
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -419,14 +427,14 @@ pub fn set_pbo(
     let need_pm_verify =
         req.ppt_w.is_some() || req.tdc_a.is_some() || req.edc_a.is_some() || req.tctl_c.is_some();
     if need_pm_verify && hw.driver.has_pm_table {
-        if let Ok(telem) = pm_table::read_telemetry(transport, hw) {
+        verify_pm_limits_with_retry(transport, hw, |telem| {
             verify_pm_limits(&[
                 ("pbo.ppt_w", req.ppt_w, telem.ppt_limit_w, "W"),
                 ("pbo.tdc_a", req.tdc_a, telem.tdc_limit_a, "A"),
                 ("pbo.edc_a", req.edc_a, telem.edc_limit_a, "A"),
                 ("pbo.tctl_c", req.tctl_c, telem.tctl_limit_c, "C"),
-            ])?;
-        }
+            ])
+        })?;
     }
 
     Ok(planned)
@@ -438,6 +446,7 @@ mod tests {
     use crate::error::SmuStatus;
     use crate::hw::profiles::capabilities_for;
     use crate::hw::topology::CpuTopology;
+    use crate::ops::pm_table;
     use crate::transport::mock::MockTransport;
     use crate::types::Codename;
 
@@ -722,5 +731,42 @@ mod tests {
         assert_eq!(status.core_perf_scores[8], (4, 9));
         // Rank 16 = CCD 0 local core 3 -> physical core index 3
         assert_eq!(status.core_perf_scores[15], (3, 16));
+    }
+
+    #[test]
+    fn set_pbo_allows_mobile_apu_tctl_up_to_105c_with_allow_extreme() {
+        let transport = MockTransport::phoenix_apu();
+        let mut driver = transport.read_info().unwrap();
+        driver.codename_id = Codename::Cezanne as u32;
+        let hw = HardwareContext {
+            driver,
+            codename: Codename::Cezanne,
+            cpuid: None,
+            topology: CpuTopology::synthetic(1, 8, 2),
+            capabilities: capabilities_for(Codename::Cezanne).unwrap(),
+        };
+
+        // 100°C requires allow_extreme on mobile APUs (soft ceiling 95°C, hard 105°C)
+        let req_100 = PboSetRequest {
+            tctl_c: Some(100),
+            ..Default::default()
+        };
+        assert!(matches!(
+            set_pbo(&transport, &hw, &req_100, false, true),
+            Err(Error::ExtremeValueBlocked { .. })
+        ));
+        let ops = set_pbo(&transport, &hw, &req_100, true, true).unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0].args[0], 100);
+
+        // > 105°C is still hard-blocked
+        let req_106 = PboSetRequest {
+            tctl_c: Some(106),
+            ..Default::default()
+        };
+        assert!(matches!(
+            set_pbo(&transport, &hw, &req_106, true, true),
+            Err(Error::OutOfBounds { .. })
+        ));
     }
 }

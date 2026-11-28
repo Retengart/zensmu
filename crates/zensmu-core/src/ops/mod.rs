@@ -7,9 +7,9 @@ pub mod shaper;
 use crate::error::{ClampedLimit, Error, Result};
 use crate::hw::identity::HardwareContext;
 use crate::hw::profiles::{DualOpcode, OpcodeSpec};
-use crate::ops::co::{check_mailbox_health, send_dual_verified, send_verified};
+use crate::ops::co::MailboxHealthCache;
 use crate::transport::SmuTransport;
-use crate::types::{Mailbox, SmuArgs};
+use crate::types::SmuArgs;
 
 /// Internal execution descriptor shared by batched PBO and APU write operations.
 pub(crate) enum ExecOp {
@@ -17,45 +17,21 @@ pub(crate) enum ExecOp {
     Dual(DualOpcode, SmuArgs),
 }
 
-impl ExecOp {
-    fn primary_mailbox(&self) -> Mailbox {
-        match self {
-            Self::Single(s, _) => s.mailbox,
-            Self::Dual(d, _) => d.primary.mailbox,
-        }
-    }
-}
-
 /// Health-check every distinct target mailbox once, then execute all queued operations
-/// in order with full SMN RSP verification.
+/// in order with full SMN RSP verification and dual-opcode mailbox fallback.
 pub(crate) fn execute_ops(
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
     exec_ops: Vec<ExecOp>,
 ) -> Result<()> {
-    let mut checked_rsmu = false;
-    let mut checked_mp1 = false;
-    for op in &exec_ops {
-        match op.primary_mailbox() {
-            Mailbox::Rsmu if !checked_rsmu => {
-                check_mailbox_health(transport, hw, Mailbox::Rsmu)?;
-                checked_rsmu = true;
-            }
-            Mailbox::Mp1 if !checked_mp1 => {
-                check_mailbox_health(transport, hw, Mailbox::Mp1)?;
-                checked_mp1 = true;
-            }
-            _ => {}
-        }
-    }
-
+    let mut health = MailboxHealthCache::default();
     for op in exec_ops {
         match op {
             ExecOp::Single(spec, args) => {
-                send_verified(transport, hw, spec, args)?;
+                health.execute_single(transport, hw, spec, args)?;
             }
             ExecOp::Dual(dual, args) => {
-                send_dual_verified(transport, hw, dual, args)?;
+                health.execute_dual(transport, hw, dual, args)?;
             }
         }
     }
@@ -114,4 +90,279 @@ pub(crate) fn verify_pm_limits(checks: &[(&str, Option<u32>, Option<f32>, &str)]
     }
 
     Ok(())
+}
+
+/// Backoff delays (ms) when polling the PM table after a PBO/APU limit write.
+///
+/// `ryzen_smu`'s `smu_read_pm_table()` skips `smu_transfer_table_to_dram()`
+/// unless `> 2 jiffies` have elapsed since the previous read, and AMD SMU
+/// firmware can take a control-loop tick (~10–50 ms) to flush newly written
+/// limits into the DRAM PM table. Retrying with bounded backoff avoids false
+/// `VerificationFailed` / `HardwareClamped` failures on stale snapshots.
+const PM_VERIFY_RETRY_DELAYS_MS: &[u64] = &[10, 20, 30, 50, 80];
+
+/// Verify newly written PM-table limits, polling briefly if an immediate read
+/// still reflects the pre-write cached PM table snapshot.
+pub(crate) fn verify_pm_limits_with_retry<F>(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    mut check_snapshot: F,
+) -> Result<()>
+where
+    F: FnMut(&pm_table::TelemetrySnapshot) -> Result<()>,
+{
+    verify_pm_limits_with_delays(
+        transport,
+        hw,
+        PM_VERIFY_RETRY_DELAYS_MS,
+        &mut check_snapshot,
+    )
+}
+
+fn verify_pm_limits_with_delays<F>(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    retry_delays_ms: &[u64],
+    check_snapshot: &mut F,
+) -> Result<()>
+where
+    F: FnMut(&pm_table::TelemetrySnapshot) -> Result<()>,
+{
+    let Ok(telem) = pm_table::read_telemetry(transport, hw) else {
+        return Ok(());
+    };
+    let mut last_err = match check_snapshot(&telem) {
+        Ok(()) => return Ok(()),
+        Err(err @ (Error::VerificationFailed { .. } | Error::HardwareClamped { .. })) => err,
+        Err(err) => return Err(err),
+    };
+
+    for &delay_ms in retry_delays_ms {
+        if delay_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+        let Ok(telem) = pm_table::read_telemetry(transport, hw) else {
+            continue;
+        };
+        match check_snapshot(&telem) {
+            Ok(()) => return Ok(()),
+            Err(err @ (Error::VerificationFailed { .. } | Error::HardwareClamped { .. })) => {
+                last_err = err;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    Err(last_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hw::profiles::capabilities_for;
+    use crate::hw::topology::CpuTopology;
+    use crate::transport::{DriverSysfsInfo, MailboxResponse};
+    use crate::types::{Codename, Mailbox};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct StalePmTableTransport {
+        reads: AtomicUsize,
+        stale_reads: usize,
+        stale_ppt_w: f32,
+        fresh_ppt_w: f32,
+    }
+
+    impl SmuTransport for StalePmTableTransport {
+        fn read_info(&self) -> Result<DriverSysfsInfo> {
+            Ok(DriverSysfsInfo {
+                drv_version: "0.1.7".into(),
+                smu_version: "56.76.0".into(),
+                codename_id: 12,
+                mp1_if_version: 2,
+                has_rsmu: true,
+                has_pm_table: true,
+                pm_table_version: Some(0x0038_0805),
+                pm_table_size: Some(0x8F0),
+            })
+        }
+
+        fn read_pm_table(&self) -> Result<Vec<u8>> {
+            let n = self.reads.fetch_add(1, Ordering::SeqCst);
+            let ppt = if n < self.stale_reads {
+                self.stale_ppt_w
+            } else {
+                self.fresh_ppt_w
+            };
+            let mut raw = vec![0u8; 0x8F0];
+            raw[0x000..0x004].copy_from_slice(&ppt.to_le_bytes());
+            Ok(raw)
+        }
+
+        fn send_command(
+            &self,
+            _mailbox: Mailbox,
+            _opcode: u32,
+            _args: SmuArgs,
+            _verify_rsp_smn_addr: Option<u32>,
+        ) -> Result<MailboxResponse> {
+            unreachable!("not used by pm verify tests")
+        }
+
+        fn read_smn(&self, _addr: u32) -> Result<u32> {
+            unreachable!("not used by pm verify tests")
+        }
+    }
+
+    fn vermeer_hw(transport: &dyn SmuTransport) -> HardwareContext {
+        HardwareContext {
+            driver: transport.read_info().unwrap(),
+            codename: Codename::Vermeer,
+            cpuid: None,
+            topology: CpuTopology::synthetic(2, 8, 2),
+            capabilities: capabilities_for(Codename::Vermeer).unwrap(),
+        }
+    }
+
+    #[test]
+    fn verify_pm_limits_retries_stale_cached_snapshot_until_settled() {
+        // Reproduces boot-time race on Vermeer: first 2 PM reads return stale 1000 W
+        // before SMU/ryzen_smu refreshes the DRAM table to the newly written 150 W.
+        let transport = StalePmTableTransport {
+            reads: AtomicUsize::new(0),
+            stale_reads: 2,
+            stale_ppt_w: 1000.0,
+            fresh_ppt_w: 150.0,
+        };
+        let hw = vermeer_hw(&transport);
+
+        let res = verify_pm_limits_with_delays(&transport, &hw, &[0, 0, 0], &mut |telem| {
+            verify_pm_limits(&[("pbo.ppt_w", Some(150), telem.ppt_limit_w, "W")])
+        });
+        assert!(res.is_ok(), "expected stale read to settle: {res:?}");
+        assert_eq!(transport.reads.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn verify_pm_limits_retries_stale_lower_value_before_reporting_clamp() {
+        // Raising PPT from 88 W -> 150 W: first read still shows 88 W (looks clamped),
+        // second read shows settled 150 W.
+        let transport = StalePmTableTransport {
+            reads: AtomicUsize::new(0),
+            stale_reads: 1,
+            stale_ppt_w: 88.0,
+            fresh_ppt_w: 150.0,
+        };
+        let hw = vermeer_hw(&transport);
+
+        let res = verify_pm_limits_with_delays(&transport, &hw, &[0, 0], &mut |telem| {
+            verify_pm_limits(&[("pbo.ppt_w", Some(150), telem.ppt_limit_w, "W")])
+        });
+        assert!(res.is_ok(), "expected stale lower read to settle: {res:?}");
+        assert_eq!(transport.reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn verify_pm_limits_returns_error_when_mismatch_persists() {
+        let transport = StalePmTableTransport {
+            reads: AtomicUsize::new(0),
+            stale_reads: 99,
+            stale_ppt_w: 1000.0,
+            fresh_ppt_w: 150.0,
+        };
+        let hw = vermeer_hw(&transport);
+
+        let err = verify_pm_limits_with_delays(&transport, &hw, &[0, 0], &mut |telem| {
+            verify_pm_limits(&[("pbo.ppt_w", Some(150), telem.ppt_limit_w, "W")])
+        })
+        .unwrap_err();
+        assert!(matches!(err, Error::VerificationFailed { .. }), "{err:?}");
+        assert_eq!(transport.reads.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn execute_ops_dual_falls_back_when_primary_mailbox_health_check_fails() {
+        use crate::error::SmuStatus;
+        use std::sync::Mutex;
+
+        struct Mp1UnhealthyRsmuOk {
+            calls: Mutex<Vec<(Mailbox, u32, u32)>>,
+        }
+
+        impl SmuTransport for Mp1UnhealthyRsmuOk {
+            fn read_info(&self) -> Result<DriverSysfsInfo> {
+                Ok(DriverSysfsInfo {
+                    drv_version: "0.1.7".into(),
+                    smu_version: "64.72.0".into(),
+                    codename_id: Codename::Cezanne as u32,
+                    mp1_if_version: 3,
+                    has_rsmu: true,
+                    has_pm_table: false,
+                    pm_table_version: None,
+                    pm_table_size: None,
+                })
+            }
+
+            fn read_pm_table(&self) -> Result<Vec<u8>> {
+                Ok(Vec::new())
+            }
+
+            fn send_command(
+                &self,
+                mailbox: Mailbox,
+                opcode: u32,
+                args: SmuArgs,
+                verify_rsp_smn_addr: Option<u32>,
+            ) -> Result<MailboxResponse> {
+                self.calls.lock().unwrap().push((mailbox, opcode, args[0]));
+                let mut out = args;
+                let status = match (mailbox, opcode) {
+                    (Mailbox::Mp1, 0x01) => SmuStatus::CmdRejectedBusy,
+                    (Mailbox::Rsmu, 0x01) => {
+                        out[0] = args[0].wrapping_add(1);
+                        SmuStatus::Ok
+                    }
+                    (Mailbox::Rsmu, 0x32) => SmuStatus::Ok,
+                    _ => SmuStatus::UnknownCmd,
+                };
+                Ok(MailboxResponse {
+                    driver_status: status,
+                    hw_status: verify_rsp_smn_addr.map(|_| status),
+                    args: out,
+                })
+            }
+
+            fn read_smn(&self, _addr: u32) -> Result<u32> {
+                Ok(SmuStatus::Ok as u32)
+            }
+        }
+
+        let transport = Mp1UnhealthyRsmuOk {
+            calls: Mutex::new(Vec::new()),
+        };
+        let hw = HardwareContext {
+            driver: transport.read_info().unwrap(),
+            codename: Codename::Cezanne,
+            cpuid: None,
+            topology: CpuTopology::synthetic(1, 8, 2),
+            capabilities: capabilities_for(Codename::Cezanne).unwrap(),
+        };
+        let set_ppt = hw.capabilities.set_ppt.unwrap();
+
+        execute_ops(
+            &transport,
+            &hw,
+            vec![ExecOp::Dual(set_ppt, [65_000, 0, 0, 0, 0, 0])],
+        )
+        .unwrap();
+
+        let calls = transport.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls,
+            vec![
+                (Mailbox::Mp1, 0x01, crate::ops::co::HEALTH_CHECK_ARG),
+                (Mailbox::Rsmu, 0x01, crate::ops::co::HEALTH_CHECK_ARG),
+                (Mailbox::Rsmu, 0x32, 65_000),
+            ]
+        );
+    }
 }

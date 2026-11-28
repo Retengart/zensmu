@@ -3,7 +3,7 @@
 use crate::error::{Error, Result};
 use crate::hw::identity::HardwareContext;
 use crate::hw::profiles::DualOpcode;
-use crate::ops::{execute_ops, pm_table, verify_pm_limits, ExecOp};
+use crate::ops::{execute_ops, verify_pm_limits, verify_pm_limits_with_retry, ExecOp};
 use crate::safety::bounds;
 use crate::transport::SmuTransport;
 use crate::types::{ApuPowerMode, PlannedOp, SmuArgs};
@@ -337,7 +337,7 @@ pub fn set_apu(
         || req.apu_skin_temp_c.is_some()
         || req.dgpu_skin_temp_c.is_some();
     if need_pm_verify && hw.driver.has_pm_table {
-        if let Ok(telem) = pm_table::read_telemetry(transport, hw) {
+        verify_pm_limits_with_retry(transport, hw, |telem| {
             verify_pm_limits(&[
                 ("apu.stapm_w", req.stapm_w, telem.stapm_limit_w, "W"),
                 ("apu.fast_w", req.fast_w, telem.ppt_limit_w, "W"),
@@ -362,8 +362,8 @@ pub fn set_apu(
                     telem.dgpu_skin_temp_limit_c,
                     "C",
                 ),
-            ])?;
-        }
+            ])
+        })?;
     }
 
     Ok(planned)
@@ -435,7 +435,7 @@ mod tests {
         ));
 
         let bad_skin = ApuSetRequest {
-            apu_skin_temp_c: Some(96),
+            apu_skin_temp_c: Some(106),
             ..Default::default()
         };
         assert!(matches!(
