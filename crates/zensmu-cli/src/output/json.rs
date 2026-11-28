@@ -27,6 +27,7 @@ pub fn error_kind(err: &Error) -> &'static str {
         Error::IdentityMismatch { .. } => "identity_mismatch",
         Error::UnsupportedCapability { .. } => "unsupported_capability",
         Error::SmuRejected { .. } => "smu_rejected",
+        Error::OverclockingLocked { .. } => "overclocking_locked",
         Error::MailboxUnhealthy { .. } => "mailbox_unhealthy",
         Error::VerificationFailed { .. } => "verification_failed",
         Error::HardwareClamped { .. } => "hardware_clamped",

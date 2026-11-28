@@ -456,6 +456,43 @@ pub fn plan_set_co_all(
     })
 }
 
+fn map_oc_locked_err(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    feature: &'static str,
+    err: Error,
+) -> Error {
+    let Error::SmuRejected {
+        mailbox,
+        opcode,
+        status,
+    } = err
+    else {
+        return err;
+    };
+
+    if hw.driver.has_rsmu {
+        if let Some(oc_op) = hw.capabilities.get_is_overclockable {
+            if let Ok(out) = send_verified(transport, hw, oc_op, [0; 6]) {
+                if out[0] == 0 {
+                    return Error::OverclockingLocked {
+                        feature,
+                        mailbox,
+                        opcode,
+                        status,
+                    };
+                }
+            }
+        }
+    }
+
+    Error::SmuRejected {
+        mailbox,
+        opcode,
+        status,
+    }
+}
+
 /// Set an all-core Curve Optimizer margin, with bounds validation, health check,
 /// dry-run support, and read-after-write verification across all cores.
 pub fn set_co_all(
@@ -480,7 +517,9 @@ pub fn set_co_all(
     let validated = margin as i16;
 
     let mut health = MailboxHealthCache::default();
-    health.execute_dual(transport, hw, op, planned.args)?;
+    health
+        .execute_dual(transport, hw, op, planned.args)
+        .map_err(|err| map_oc_locked_err(transport, hw, "Curve Optimizer", err))?;
 
     if hw.capabilities.get_co_per_core.is_some() {
         match get_co(transport, hw) {
@@ -586,7 +625,9 @@ pub fn set_co_cores(
 
     let mut health = MailboxHealthCache::default();
     for p in &planned {
-        health.execute_dual(transport, hw, op, p.args)?;
+        health
+            .execute_dual(transport, hw, op, p.args)
+            .map_err(|err| map_oc_locked_err(transport, hw, "Curve Optimizer", err))?;
     }
 
     if hw.capabilities.get_co_per_core.is_some() {
@@ -649,7 +690,9 @@ pub fn set_igpu_co(
     }
 
     let mut health = MailboxHealthCache::default();
-    health.execute_dual(transport, hw, op, planned.args)?;
+    health
+        .execute_dual(transport, hw, op, planned.args)
+        .map_err(|err| map_oc_locked_err(transport, hw, "iGPU Curve Optimizer", err))?;
 
     if let Some(get_op) = hw.capabilities.get_igpu_co {
         match health.execute_single(transport, hw, get_op, [0; 6]) {

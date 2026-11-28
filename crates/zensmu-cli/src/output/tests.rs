@@ -156,6 +156,19 @@ fn error_kind_maps_hardware_clamped() {
         .get("hint")
         .and_then(|h| h.as_str())
         .is_some_and(|h| h.contains("zensmu report --raw-pm-table --open")));
+
+    let oc_err = Error::OverclockingLocked {
+        feature: "Curve Optimizer",
+        mailbox: "RSMU",
+        opcode: 0xB1,
+        status: "FAILED (0xFF)".into(),
+    };
+    assert_eq!(error_kind(&oc_err), "overclocking_locked");
+    assert!(!oc_err.suggests_report());
+    assert_eq!(
+        oc_err.report_hint(),
+        Some(zensmu_core::error::OVERCLOCKING_LOCKED_HINT)
+    );
 }
 
 #[test]

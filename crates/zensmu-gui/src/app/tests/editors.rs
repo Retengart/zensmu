@@ -307,6 +307,9 @@ fn error_message_suggests_report_matches_smu_and_unsupported_errors() {
     assert!(!error_message_suggests_report(
         "PolicyKit authentication was dismissed or cancelled."
     ));
+    assert!(!error_message_suggests_report(
+        "CPU/BIOS reports overclocking locked (Overclockable: no), so SMU rejected Curve Optimizer (0xB1 on RSMU: FAILED (0xFF))"
+    ));
 }
 
 #[test]

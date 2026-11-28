@@ -13,6 +13,9 @@ use zensmu_core::report::SystemBoardInfo;
 /// diagnostic GitHub report is helpful.
 pub fn error_message_suggests_report(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
+    if lower.contains("overclocking locked") {
+        return false;
+    }
     lower.contains("smu rejected")
         || lower.contains("verification failed")
         || lower.contains("unsupported")

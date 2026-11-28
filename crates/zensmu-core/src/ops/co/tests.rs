@@ -476,3 +476,119 @@ fn cezanne_co_and_igpu_writes_succeed_when_rsmu_readback_or_primary_is_locked() 
         ]
     );
 }
+
+#[test]
+fn locked_cpu_maps_co_smu_rejection_to_overclocking_locked() {
+    struct LockedOcCezanneTransport {
+        overclockable: bool,
+    }
+
+    impl SmuTransport for LockedOcCezanneTransport {
+        fn read_info(&self) -> Result<crate::transport::DriverSysfsInfo> {
+            Ok(crate::transport::DriverSysfsInfo {
+                drv_version: "0.1.7".into(),
+                smu_version: "64.72.0".into(),
+                codename_id: Codename::Cezanne as u32,
+                mp1_if_version: 3,
+                has_rsmu: true,
+                has_pm_table: false,
+                pm_table_version: None,
+                pm_table_size: None,
+            })
+        }
+
+        fn read_pm_table(&self) -> Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+
+        fn send_command(
+            &self,
+            mailbox: Mailbox,
+            opcode: u32,
+            args: SmuArgs,
+            verify_rsp_smn_addr: Option<u32>,
+        ) -> Result<crate::transport::MailboxResponse> {
+            let mut out = args;
+            let status = match (mailbox, opcode) {
+                (Mailbox::Mp1, 0x01) | (Mailbox::Rsmu, 0x01) => {
+                    out[0] = args[0].wrapping_add(1);
+                    SmuStatus::Ok
+                }
+                // RSMU 0x82 = GetIsOverclockable
+                (Mailbox::Rsmu, 0x82) => {
+                    out[0] = u32::from(self.overclockable);
+                    SmuStatus::Ok
+                }
+                // RSMU 0xC3 = GetCoPerCore (reads 0 on locked 5800H)
+                (Mailbox::Rsmu, 0xC3) => {
+                    out[0] = 0;
+                    SmuStatus::Ok
+                }
+                _ => SmuStatus::Failed,
+            };
+            Ok(crate::transport::MailboxResponse {
+                driver_status: status,
+                hw_status: verify_rsp_smn_addr.map(|_| status),
+                args: out,
+            })
+        }
+
+        fn read_smn(&self, _addr: u32) -> Result<u32> {
+            Ok(SmuStatus::Ok as u32)
+        }
+    }
+
+    let make_hw = |transport: &dyn SmuTransport| HardwareContext {
+        driver: transport.read_info().unwrap(),
+        codename: Codename::Cezanne,
+        cpuid: None,
+        topology: CpuTopology::synthetic(1, 8, 2),
+        capabilities: capabilities_for(Codename::Cezanne).unwrap(),
+    };
+
+    // Locked non-HX 5800H (oc=false): CO rejections report OverclockingLocked with clear hint.
+    let locked = LockedOcCezanneTransport {
+        overclockable: false,
+    };
+    let hw = make_hw(&locked);
+
+    let err_all = set_co_all(&locked, &hw, -10, false, false).unwrap_err();
+    assert!(
+        matches!(
+            err_all,
+            Error::OverclockingLocked {
+                feature: "Curve Optimizer",
+                mailbox: "RSMU",
+                opcode: 0xB1,
+                ..
+            }
+        ),
+        "{err_all:?}"
+    );
+    assert!(!err_all.suggests_report());
+    assert_eq!(
+        err_all.report_hint(),
+        Some(crate::error::OVERCLOCKING_LOCKED_HINT)
+    );
+
+    let err_core = set_co_cores(&locked, &hw, &[(0, -10)], false, false).unwrap_err();
+    assert!(matches!(err_core, Error::OverclockingLocked { .. }));
+
+    let err_igpu = set_igpu_co(&locked, &hw, -10, false, false).unwrap_err();
+    assert!(matches!(
+        err_igpu,
+        Error::OverclockingLocked {
+            feature: "iGPU Curve Optimizer",
+            ..
+        }
+    ));
+
+    // Unlocked CPU (oc=true): SMU rejection stays Error::SmuRejected (and still suggests report).
+    let unlocked = LockedOcCezanneTransport {
+        overclockable: true,
+    };
+    let hw_unlocked = make_hw(&unlocked);
+    let err_unlocked = set_co_all(&unlocked, &hw_unlocked, -10, false, false).unwrap_err();
+    assert!(matches!(err_unlocked, Error::SmuRejected { .. }));
+    assert!(err_unlocked.suggests_report());
+}

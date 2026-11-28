@@ -1,5 +1,8 @@
 use thiserror::Error;
 
+/// Shared user-facing explanation shown when a CPU/BIOS reports `Overclockable: no`.
+pub const OVERCLOCKING_LOCKED_HINT: &str = "Curve Optimizer is fused off or locked by your CPU/OEM BIOS (e.g. non-HX mobile Ryzen). Power and thermal limits (PBO / APU limits) usually still work.";
+
 /// SMU hardware return codes (see ryzen_smu `smu.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u32)]
@@ -102,6 +105,14 @@ pub enum Error {
         status: String,
     },
 
+    #[error("CPU/BIOS reports overclocking locked (Overclockable: no), so SMU rejected {feature} (0x{opcode:02X} on {mailbox}: {status})")]
+    OverclockingLocked {
+        feature: &'static str,
+        mailbox: &'static str,
+        opcode: u32,
+        status: String,
+    },
+
     #[error(
         "SMU mailbox health check failed on {mailbox}: expected {expected:#X}, got {actual:#X}"
     )]
@@ -199,6 +210,7 @@ impl Error {
             | Self::VerificationFailed { .. } => Some(
                 "Unexpected SMU behavior? Share diagnostics with: sudo zensmu report --open",
             ),
+            Self::OverclockingLocked { .. } => Some(OVERCLOCKING_LOCKED_HINT),
             _ => None,
         }
     }
