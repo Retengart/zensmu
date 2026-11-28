@@ -434,6 +434,70 @@ fn decodes_raphael_0x00540004_7950x3d_and_variants() {
 }
 
 #[test]
+fn decodes_cezanne_0x00400005_5800h_pm_table() {
+    // Synthetic 2372-byte (0x944) PM table populated with real float values
+    // captured from AMD Ryzen 7 5800H (Lenovo Legion 5, GitHub issue #4, SMU 64.72.0).
+    let mut raw = vec![0u8; 0x944];
+    write_f32(&mut raw, 0x000, 80.0); // STAPM limit
+    write_f32(&mut raw, 0x004, 7.1); // STAPM value
+    write_f32(&mut raw, 0x008, 87.8); // Fast PPT limit
+    write_f32(&mut raw, 0x00C, 10.2); // Fast PPT value
+    write_f32(&mut raw, 0x010, 87.8); // Slow PPT limit
+    write_f32(&mut raw, 0x014, 12.9); // Slow PPT value
+    write_f32(&mut raw, 0x018, 54.0); // APU Slow limit
+    write_f32(&mut raw, 0x01C, 15.7); // APU Slow value
+    write_f32(&mut raw, 0x020, 58.0); // VDD TDC limit
+    write_f32(&mut raw, 0x024, 6.9); // VDD TDC value
+    write_f32(&mut raw, 0x028, 15.0); // SoC TDC limit
+    write_f32(&mut raw, 0x02C, 2.9); // SoC TDC value
+    write_f32(&mut raw, 0x030, 110.0); // VDD EDC limit
+    write_f32(&mut raw, 0x034, 85.4); // VDD EDC value
+    write_f32(&mut raw, 0x038, 20.0); // SoC EDC limit
+    write_f32(&mut raw, 0x03C, 0.0); // SoC EDC value
+    write_f32(&mut raw, 0x040, 100.0); // Tctl limit
+    write_f32(&mut raw, 0x044, 44.5); // Tctl value
+    write_f32(&mut raw, 0x048, 100.0); // APU Skin limit
+    write_f32(&mut raw, 0x04C, 43.6); // APU Skin value
+    write_f32(&mut raw, 0x050, 100.0); // dGPU Skin limit
+    write_f32(&mut raw, 0x054, 43.4); // dGPU Skin value
+    write_f32(&mut raw, 0x19C, 0.938); // VDDCR_SOC
+    write_f32(&mut raw, 0x664, 1575.0); // FCLK
+    write_f32(&mut raw, 0x668, 1575.0); // UCLK
+    write_f32(&mut raw, 0x66C, 1583.0); // MCLK
+
+    let snap = decode_pm_table(Codename::Cezanne, 0x0040_0005, &raw).unwrap();
+    assert_eq!(snap.codename, Codename::Cezanne);
+    assert_eq!(snap.table_version, 0x0040_0005);
+    assert_eq!(snap.table_size, 2372);
+    assert_eq!(snap.stapm_limit_w, Some(80.0));
+    assert_eq!(snap.stapm_value_w, Some(7.1));
+    assert_eq!(snap.ppt_limit_w, Some(87.8));
+    assert_eq!(snap.ppt_value_w, Some(10.2));
+    assert_eq!(snap.slow_limit_w, Some(87.8));
+    assert_eq!(snap.slow_value_w, Some(12.9));
+    assert_eq!(snap.apu_slow_limit_w, Some(54.0));
+    assert_eq!(snap.apu_slow_value_w, Some(15.7));
+    assert_eq!(snap.tdc_limit_a, Some(58.0));
+    assert_eq!(snap.tdc_value_a, Some(6.9));
+    assert_eq!(snap.tdc_soc_limit_a, Some(15.0));
+    assert_eq!(snap.tdc_soc_value_a, Some(2.9));
+    assert_eq!(snap.edc_limit_a, Some(110.0));
+    assert_eq!(snap.edc_value_a, Some(85.4));
+    assert_eq!(snap.edc_soc_limit_a, Some(20.0));
+    assert_eq!(snap.edc_soc_value_a, Some(0.0));
+    assert_eq!(snap.tctl_limit_c, Some(100.0));
+    assert_eq!(snap.tctl_value_c, Some(44.5));
+    assert_eq!(snap.apu_skin_temp_limit_c, Some(100.0));
+    assert_eq!(snap.apu_skin_temp_value_c, Some(43.6));
+    assert_eq!(snap.dgpu_skin_temp_limit_c, Some(100.0));
+    assert_eq!(snap.dgpu_skin_temp_value_c, Some(43.4));
+    assert_eq!(snap.vddcr_soc_v, Some(0.938));
+    assert_eq!(snap.fclk_mhz, Some(1575.0));
+    assert_eq!(snap.uclk_mhz, Some(1575.0));
+    assert_eq!(snap.mclk_mhz, Some(1583.0));
+}
+
+#[test]
 fn dump_raw_pm_table_writes_file() {
     let transport = MockTransport::granite_ridge_9700x();
     let dir = tempfile::tempdir().unwrap();

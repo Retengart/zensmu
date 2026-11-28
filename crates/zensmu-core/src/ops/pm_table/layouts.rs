@@ -293,6 +293,8 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
             })
         }
         Codename::Cezanne => {
+            // 0x0040_0005 (0x944 bytes) hardware-verified on Ryzen 7 5800H (Lenovo Legion 5,
+            // GitHub issue #4: STAPM/Fast/Slow/APU Slow, VDD/SoC TDC/EDC, Tctl/Skin, clocks, VSoC).
             let (min_size, fclk, uclk, mclk) = match version {
                 0x0040_0001 => (0x8D0, 0x624, 0x628, 0x62C),
                 0x0040_0002 => (0x928, 0x63C, 0x640, 0x644),
