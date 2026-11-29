@@ -498,6 +498,50 @@ fn decodes_cezanne_0x00400005_5800h_pm_table() {
 }
 
 #[test]
+fn decodes_granite_ridge_0x00620205_9950x3d_pm_table() {
+    // Synthetic 2452-byte (0x994) PM table populated with real float values
+    // captured from AMD Ryzen 9 9950X3D (2-CCD Granite Ridge, GitHub issue #6, SMU 98.84.0).
+    let mut raw = vec![0u8; 0x994];
+    write_f32(&mut raw, 0x008, 200.0); // PPT limit
+    write_f32(&mut raw, 0x00C, 39.103); // PPT value
+    write_f32(&mut raw, 0x020, 160.0); // VDD TDC limit
+    write_f32(&mut raw, 0x024, 6.218); // VDD TDC value
+    write_f32(&mut raw, 0x028, 95.0); // Tctl limit
+    write_f32(&mut raw, 0x02C, 45.028); // Tctl value
+    write_f32(&mut raw, 0x0D8, 1.250); // VDDCR_SOC
+    write_f32(&mut raw, 0x0EC, 1.099); // VDDCR_MISC
+    write_f32(&mut raw, 0x0FC, 225.0); // VDD EDC limit
+    write_f32(&mut raw, 0x100, 96.0); // VDD EDC value
+    write_f32(&mut raw, 0x11C, 2000.0); // FCLK
+    write_f32(&mut raw, 0x12C, 3000.0); // UCLK
+    write_f32(&mut raw, 0x13C, 3000.0); // MCLK
+    write_f32(&mut raw, 0x40C, 1.048); // CLDO_VDDG_IOD
+    write_f32(&mut raw, 0x414, 1.048); // CLDO_VDDG_CCD
+    write_f32(&mut raw, 0x434, 0.900); // CLDO_VDDP
+
+    let snap = decode_pm_table(Codename::GraniteRidge, 0x0062_0205, &raw).unwrap();
+    assert_eq!(snap.codename, Codename::GraniteRidge);
+    assert_eq!(snap.table_version, 0x0062_0205);
+    assert_eq!(snap.table_size, 2452);
+    assert_eq!(snap.ppt_limit_w, Some(200.0));
+    assert_eq!(snap.ppt_value_w, Some(39.103));
+    assert_eq!(snap.tdc_limit_a, Some(160.0));
+    assert_eq!(snap.tdc_value_a, Some(6.218));
+    assert_eq!(snap.tctl_limit_c, Some(95.0));
+    assert_eq!(snap.tctl_value_c, Some(45.028));
+    assert_eq!(snap.edc_limit_a, Some(225.0));
+    assert_eq!(snap.edc_value_a, Some(96.0));
+    assert_eq!(snap.vddcr_soc_v, Some(1.250));
+    assert_eq!(snap.vddcr_misc_v, Some(1.099));
+    assert_eq!(snap.fclk_mhz, Some(2000.0));
+    assert_eq!(snap.uclk_mhz, Some(3000.0));
+    assert_eq!(snap.mclk_mhz, Some(3000.0));
+    assert_eq!(snap.cldo_vddg_iod_v, Some(1.048));
+    assert_eq!(snap.cldo_vddg_ccd_v, Some(1.048));
+    assert_eq!(snap.cldo_vddp_v, Some(0.900));
+}
+
+#[test]
 fn dump_raw_pm_table_writes_file() {
     let transport = MockTransport::granite_ridge_9700x();
     let dir = tempfile::tempdir().unwrap();

@@ -71,9 +71,9 @@ fn apu_std_header(min_size: usize) -> PmTableLayout {
 pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayout> {
     match codename {
         Codename::GraniteRidge => {
-            // 1-CCD (9600X/9700X/9800X3D): 0x724 bytes — 0x0062_0105 hardware-verified on Ryzen 7 9700X;
-            // 0x0062_1101/0x0062_1102 and 2-CCD (9900X/9950X/9900X3D/9950X3D/Fire Range, 0x994 bytes)
-            // are spec-implemented (community reports welcome via `zensmu report --raw-pm-table --open`).
+            // 1-CCD (9600X/9700X/9800X3D, 0x724 B): 0x0062_0105 hardware-verified on Ryzen 7 9700X;
+            // 2-CCD (9900X/9950X/9900X3D/9950X3D, 0x994 B): 0x0062_0205 hardware-verified on Ryzen 9 9950X3D (#6);
+            // 0x0062_1101/1102/1201/1202 and Fire Range are spec-implemented (reports welcome).
             let min_size = match version {
                 0x0062_0105 | 0x0062_1101 | 0x0062_1102 => 0x724,
                 0x0062_0205 | 0x0062_1201 | 0x0062_1202 => 0x994,
@@ -81,7 +81,7 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
             };
             Some(PmTableLayout {
                 min_size,
-                // Verified live on Ryzen 7 9700X (Granite Ridge, PM table 0x620105, 0x724 bytes):
+                // Verified live on Ryzen 7 9700X (0x0062_0105, 0x724 B) and Ryzen 9 9950X3D (0x0062_0205, 0x994 B):
                 // 0x000..0x004 STAPM (0 on desktop), 0x008/0x00C PPT, 0x020/0x024 TDC VDD,
                 // 0x028/0x02C THM/Tctl, 0x0FC/0x100 EDC VDD.
                 ppt_limit_w: Some(0x008),
