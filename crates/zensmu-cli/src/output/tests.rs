@@ -363,3 +363,89 @@ fn bench_report_format_renders_passed_and_failed_runs() {
         "{rendered}"
     );
 }
+
+#[test]
+fn sweep_report_format_renders_table_and_failure_details() {
+    use zensmu_core::bench::sweep::{SweepReport, SweepStepResult, SweepStepStatus};
+
+    let report = SweepReport {
+        cpu_brand: Some("AMD Ryzen 9 9950X3D 16-Core Processor".into()),
+        codename: "Granite Ridge (Zen 5 Desktop)".into(),
+        workload_label: "stress-ng --cpu 0 --timeout 60s --verify".into(),
+        total_duration_secs: 121.0,
+        passed: false,
+        cancelled: false,
+        dmesg_readable: true,
+        last_passed_co: Some(-20),
+        restored_state: Some("restored pre-sweep SMU snapshot (1 op(s))".into()),
+        results: vec![
+            SweepStepResult {
+                step_index: 1,
+                co_margin: 0,
+                status: SweepStepStatus::Passed,
+                exit_code: Some(0),
+                duration_secs: 60.0,
+                iterations: None,
+                peak_temp_c: Some(82.0),
+                avg_temp_c: Some(80.3),
+                peak_all_core_mhz: Some(5010.0),
+                avg_all_core_mhz: Some(4960.0),
+                peak_power_w: Some(200.0),
+                avg_power_w: Some(196.2),
+                mce_delta_corrected: 0,
+                mce_delta_uncorrected: 0,
+                new_mce_lines: Vec::new(),
+                error: None,
+            },
+            SweepStepResult {
+                step_index: 2,
+                co_margin: -20,
+                status: SweepStepStatus::Passed,
+                exit_code: Some(0),
+                duration_secs: 60.0,
+                iterations: None,
+                peak_temp_c: Some(80.0),
+                avg_temp_c: Some(79.3),
+                peak_all_core_mhz: Some(5200.0),
+                avg_all_core_mhz: Some(5153.0),
+                peak_power_w: Some(199.0),
+                avg_power_w: Some(195.0),
+                mce_delta_corrected: 0,
+                mce_delta_uncorrected: 0,
+                new_mce_lines: Vec::new(),
+                error: None,
+            },
+            SweepStepResult {
+                step_index: 3,
+                co_margin: -25,
+                status: SweepStepStatus::FailedMce,
+                exit_code: Some(0),
+                duration_secs: 1.0,
+                iterations: None,
+                peak_temp_c: Some(78.0),
+                avg_temp_c: Some(77.5),
+                peak_all_core_mhz: Some(5210.0),
+                avg_all_core_mhz: Some(5180.0),
+                peak_power_w: Some(195.0),
+                avg_power_w: Some(192.0),
+                mce_delta_corrected: 1,
+                mce_delta_uncorrected: 0,
+                new_mce_lines: vec!["mce: [Hardware Error]: CPU 4".into()],
+                error: Some("hardware MCE detected at CO -25".into()),
+            },
+        ],
+    };
+
+    let rendered = format_sweep_report(&report);
+    assert!(rendered.contains("STOPPED ON ERROR"), "{rendered}");
+    assert!(rendered.contains("Deepest Passing  : CO -20"), "{rendered}");
+    assert!(rendered.contains("0 (stock)"), "{rendered}");
+    assert!(rendered.contains("82.0 / 80.3 °C"), "{rendered}");
+    assert!(rendered.contains("5153 MHz"), "{rendered}");
+    assert!(rendered.contains("fail (MCE)"), "{rendered}");
+    assert!(rendered.contains("Failure Details:"), "{rendered}");
+    assert!(
+        rendered.contains("MCE: mce: [Hardware Error]: CPU 4"),
+        "{rendered}"
+    );
+}

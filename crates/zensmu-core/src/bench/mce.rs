@@ -60,12 +60,18 @@ pub fn diff_mce_lines(before: &[String], after: &[String]) -> Vec<String> {
     after.to_vec()
 }
 
-/// Snapshot Linux MCE / EDAC sysfs counters and kernel log MCE lines (best-effort).
-pub fn read_mce_counters() -> MceCounters {
-    let (corrected_errors, uncorrected_errors) = read_mce_sysfs_counters(
+/// Lightweight sysfs-only snapshot of `(corrected_errors, uncorrected_errors)` without
+/// spawning `dmesg`/`journalctl`, suitable for fast mid-run polling.
+pub(super) fn read_live_mce_sysfs_counts() -> (u64, u64) {
+    read_mce_sysfs_counters(
         Path::new("/sys/devices/system/machinecheck"),
         Path::new("/sys/devices/system/edac/mc"),
-    );
+    )
+}
+
+/// Snapshot Linux MCE / EDAC sysfs counters and kernel log MCE lines (best-effort).
+pub fn read_mce_counters() -> MceCounters {
+    let (corrected_errors, uncorrected_errors) = read_live_mce_sysfs_counts();
     let (dmesg_readable, dmesg_mce_lines) = read_kernel_mce_log();
 
     MceCounters {

@@ -1,0 +1,402 @@
+//! Automated Curve Optimizer undervolt sweep runner and report formatter.
+//!
+//! Steps through a sequence of all-core Curve Optimizer offsets (e.g. `0, -10, -15, -20, -25, -30`),
+//! runs either the built-in deterministic all-core stress workload or a user-supplied benchmark
+//! command at each step, samples live PM table telemetry (Tctl, PPT), all-core CPU clocks, and
+//! kernel MCE counters, and produces a structured comparison report / Markdown table.
+
+mod format;
+mod runner;
+#[cfg(test)]
+mod tests;
+
+use super::{
+    BenchWorkload, MAX_DURATION_PER_CORE_SECS, MIN_DURATION_PER_CORE_SECS, MIN_SAMPLE_INTERVAL_MS,
+};
+use crate::error::{Error, Result};
+use crate::hw::identity::HardwareContext;
+use crate::ops::co;
+use crate::transport::SmuTransport;
+use crate::types::PlannedOp;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+pub use format::format_sweep_markdown;
+pub use runner::run_undervolt_sweep;
+
+/// Maximum number of CO steps allowed in a single sweep run.
+pub const MAX_SWEEP_STEPS: usize = 64;
+/// Default built-in all-core stress duration per CO step (seconds).
+pub const DEFAULT_SWEEP_DURATION_SECS: u64 = 30;
+/// Default cooldown wait between CO steps (seconds).
+pub const DEFAULT_SWEEP_COOLDOWN_SECS: u64 = 3;
+/// Maximum allowed cooldown wait between CO steps (seconds).
+pub const MAX_SWEEP_COOLDOWN_SECS: u64 = 300;
+/// Default telemetry/progress polling interval during sweep (milliseconds).
+pub const DEFAULT_SWEEP_INTERVAL_MS: u64 = 500;
+
+/// Workload executed at each Curve Optimizer step during a sweep.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum SweepWorkload {
+    /// Built-in zero-dependency, self-verifying all-core stress workload.
+    BuiltIn {
+        workload: BenchWorkload,
+        duration_secs: u64,
+        /// Number of worker threads (`None` = all logical CPUs).
+        threads: Option<usize>,
+    },
+    /// User-supplied shell command string executed via `sh -c`.
+    ShellCommand { command: String },
+    /// User-supplied direct program + arguments executed without a shell.
+    Command { program: String, args: Vec<String> },
+}
+
+impl SweepWorkload {
+    /// Human-readable description of the workload for tables and reports.
+    pub fn label(&self, logical_cpus: usize) -> String {
+        match self {
+            Self::BuiltIn {
+                workload,
+                duration_secs,
+                threads,
+            } => {
+                let n = threads.unwrap_or(logical_cpus.max(1));
+                format!("built-in all-core {workload} ({duration_secs}s, {n} thread(s))")
+            }
+            Self::ShellCommand { command } => command.trim().to_string(),
+            Self::Command { program, args } => {
+                if args.is_empty() {
+                    program.clone()
+                } else {
+                    format!("{program} {}", args.join(" "))
+                }
+            }
+        }
+    }
+
+    /// Expected per-step target duration in seconds when known (built-in workload).
+    pub fn target_duration_secs(&self) -> Option<u64> {
+        match self {
+            Self::BuiltIn { duration_secs, .. } => Some(*duration_secs),
+            Self::ShellCommand { .. } | Self::Command { .. } => None,
+        }
+    }
+}
+
+/// Configuration for an automated Curve Optimizer undervolt sweep.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SweepConfig {
+    /// Ordered all-core Curve Optimizer offsets to test (e.g. `[0, -10, -15, -20, -25, -30]`).
+    pub steps: Vec<i32>,
+    /// Stress workload or custom user command executed at each step.
+    pub workload: SweepWorkload,
+    /// Telemetry and progress sampling interval in milliseconds (`>= 100`).
+    pub sample_interval_ms: u64,
+    /// Cooldown delay in seconds between consecutive CO steps (`0..=300`).
+    pub cooldown_secs: u64,
+    /// Permit CO offsets beyond the conservative soft floor (hard silicon bounds still enforced).
+    pub allow_extreme: bool,
+    /// Forward external command stdout/stderr directly to the terminal instead of capturing it.
+    pub inherit_cmd_output: bool,
+}
+
+/// Outcome of a single CO step in an undervolt sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SweepStepStatus {
+    /// Workload finished cleanly with zero MCEs and zero compute/exit errors.
+    Passed,
+    /// One or more hardware MCE / EDAC / kernel log errors were detected during the step.
+    FailedMce,
+    /// Built-in deterministic stress workload detected silent computational corruption.
+    FailedCompute,
+    /// External user command exited with a non-zero status or could not be executed.
+    FailedCommand,
+    /// Applying the CO offset via SMU failed before the workload started.
+    FailedApply,
+    /// Step was interrupted via `stop_flag` (e.g. Ctrl-C).
+    Cancelled,
+}
+
+impl SweepStepStatus {
+    /// Canonical lowercase kebab-case identifier.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "pass",
+            Self::FailedMce => "fail-mce",
+            Self::FailedCompute => "fail-compute",
+            Self::FailedCommand => "fail-cmd",
+            Self::FailedApply => "fail-apply",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// Compact human-readable status cell for terminal and Markdown tables.
+    pub fn table_label(self, exit_code: Option<i32>) -> String {
+        match self {
+            Self::Passed => "pass".into(),
+            Self::FailedMce => "fail (MCE)".into(),
+            Self::FailedCompute => "fail (compute)".into(),
+            Self::FailedCommand => match exit_code {
+                Some(code) => format!("fail (exit {code})"),
+                None => "fail (cmd)".into(),
+            },
+            Self::FailedApply => "fail (SMU)".into(),
+            Self::Cancelled => "cancelled".into(),
+        }
+    }
+}
+
+impl fmt::Display for SweepStepStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Execution phase reported in live [`SweepProgress`] callbacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SweepPhase {
+    Applying,
+    Running,
+    Cooldown,
+}
+
+impl SweepPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Applying => "applying",
+            Self::Running => "running",
+            Self::Cooldown => "cooldown",
+        }
+    }
+}
+
+/// Live progress update emitted to `on_progress` during an undervolt sweep.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SweepProgress {
+    pub step_index: usize,
+    pub total_steps: usize,
+    pub co_margin: i32,
+    pub phase: SweepPhase,
+    pub elapsed_secs: f64,
+    pub target_secs: Option<u64>,
+    pub latest_all_core_mhz: Option<f32>,
+    pub latest_temp_c: Option<f32>,
+    pub latest_power_w: Option<f32>,
+}
+
+/// Measured result for one Curve Optimizer offset step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SweepStepResult {
+    pub step_index: usize,
+    pub co_margin: i32,
+    pub status: SweepStepStatus,
+    pub exit_code: Option<i32>,
+    pub duration_secs: f64,
+    pub iterations: Option<u64>,
+    pub peak_temp_c: Option<f32>,
+    pub avg_temp_c: Option<f32>,
+    pub peak_all_core_mhz: Option<f32>,
+    pub avg_all_core_mhz: Option<f32>,
+    pub peak_power_w: Option<f32>,
+    pub avg_power_w: Option<f32>,
+    pub mce_delta_corrected: u64,
+    pub mce_delta_uncorrected: u64,
+    pub new_mce_lines: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// Aggregated report returned by [`run_undervolt_sweep`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SweepReport {
+    pub cpu_brand: Option<String>,
+    pub codename: String,
+    pub workload_label: String,
+    pub total_duration_secs: f64,
+    pub passed: bool,
+    pub cancelled: bool,
+    pub dmesg_readable: bool,
+    pub last_passed_co: Option<i32>,
+    pub restored_state: Option<String>,
+    pub results: Vec<SweepStepResult>,
+}
+
+/// Return a sensible default CO sweep sequence tailored to the CPU's conservative soft floor.
+///
+/// - Zen 4 / Zen 5 (`soft_min <= -30`): `[0, -10, -15, -20, -25, -30]`
+/// - Zen 3 (`soft_min == -25`): `[0, -10, -15, -20, -25]`
+pub fn default_co_steps(hw: &HardwareContext) -> Vec<i32> {
+    let soft_min = hw.capabilities.co_bounds.map(|b| b.soft_min).unwrap_or(-25);
+    [0, -10, -15, -20, -25, -30]
+        .into_iter()
+        .filter(|&v| v >= soft_min)
+        .collect()
+}
+
+/// Parse a comma-separated list of signed Curve Optimizer offsets (e.g. `"0,-15,-20,-25,-30"`),
+/// preserving order and rejecting empty lists, invalid integers, or duplicate values.
+pub fn parse_co_steps(spec: &str) -> Result<Vec<i32>> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err(Error::InvalidInput(
+            "CO step list cannot be empty (e.g. --steps 0,-10,-15,-20,-25,-30)".into(),
+        ));
+    }
+
+    let mut steps = Vec::new();
+    for raw in trimmed.split(',') {
+        let item = raw.trim();
+        if item.is_empty() {
+            return Err(Error::InvalidInput(format!(
+                "empty entry in CO step list '{spec}'"
+            )));
+        }
+        let val = item.parse::<i32>().map_err(|_| {
+            Error::InvalidInput(format!(
+                "invalid CO offset '{item}' in '{spec}' (expected signed integer, e.g. -20)"
+            ))
+        })?;
+        if steps.contains(&val) {
+            return Err(Error::InvalidInput(format!(
+                "duplicate CO offset {val} in step list '{spec}'"
+            )));
+        }
+        steps.push(val);
+    }
+
+    if steps.len() > MAX_SWEEP_STEPS {
+        return Err(Error::OutOfBounds {
+            field: "steps".into(),
+            value: steps.len().to_string(),
+            bounds: format!("1..={MAX_SWEEP_STEPS}"),
+        });
+    }
+
+    Ok(steps)
+}
+
+/// Generate an inclusive CO offset sequence walking from `start` toward `end` by `step`.
+///
+/// Both positive (`5`) and signed (`-5`) step values are accepted; the direction is
+/// inferred from `start -> end`. If `(end - start)` is not evenly divisible by `step`,
+/// `end` is appended as the final step.
+pub fn build_co_range(start: i32, end: i32, step: i32) -> Result<Vec<i32>> {
+    if step == 0 {
+        return Err(Error::InvalidInput("CO sweep step size cannot be 0".into()));
+    }
+    if start == end {
+        return Ok(vec![start]);
+    }
+
+    let mag = step.unsigned_abs() as i64;
+    let delta: i64 = if end < start { -mag } else { mag };
+    let mut steps = Vec::new();
+    let mut cur = start as i64;
+    let target = end as i64;
+
+    loop {
+        steps.push(cur as i32);
+        if steps.len() > MAX_SWEEP_STEPS {
+            return Err(Error::OutOfBounds {
+                field: "steps".into(),
+                value: steps.len().to_string(),
+                bounds: format!("1..={MAX_SWEEP_STEPS}"),
+            });
+        }
+        if cur == target {
+            break;
+        }
+        let next = cur + delta;
+        if (delta < 0 && next < target) || (delta > 0 && next > target) {
+            cur = target;
+        } else {
+            cur = next;
+        }
+    }
+
+    Ok(steps)
+}
+
+/// Validate `config` against `hw` (capabilities, CO bounds, workload settings) and
+/// return the planned SMU all-core CO operations for every step without touching hardware.
+pub fn validate_sweep_config(
+    transport: &dyn SmuTransport,
+    config: &SweepConfig,
+    hw: &HardwareContext,
+) -> Result<Vec<PlannedOp>> {
+    if config.steps.is_empty() || config.steps.len() > MAX_SWEEP_STEPS {
+        return Err(Error::OutOfBounds {
+            field: "steps".into(),
+            value: config.steps.len().to_string(),
+            bounds: format!("1..={MAX_SWEEP_STEPS}"),
+        });
+    }
+
+    if config.sample_interval_ms < MIN_SAMPLE_INTERVAL_MS {
+        return Err(Error::OutOfBounds {
+            field: "sample_interval_ms".into(),
+            value: config.sample_interval_ms.to_string(),
+            bounds: format!(">={MIN_SAMPLE_INTERVAL_MS} ms"),
+        });
+    }
+
+    if config.cooldown_secs > MAX_SWEEP_COOLDOWN_SECS {
+        return Err(Error::OutOfBounds {
+            field: "cooldown_secs".into(),
+            value: config.cooldown_secs.to_string(),
+            bounds: format!("0..={MAX_SWEEP_COOLDOWN_SECS} s"),
+        });
+    }
+
+    match &config.workload {
+        SweepWorkload::BuiltIn {
+            duration_secs,
+            threads,
+            ..
+        } => {
+            if !(MIN_DURATION_PER_CORE_SECS..=MAX_DURATION_PER_CORE_SECS).contains(duration_secs) {
+                return Err(Error::OutOfBounds {
+                    field: "duration_secs".into(),
+                    value: duration_secs.to_string(),
+                    bounds: format!(
+                        "{MIN_DURATION_PER_CORE_SECS}..={MAX_DURATION_PER_CORE_SECS} s"
+                    ),
+                });
+            }
+            if let Some(t) = threads {
+                let max_threads = hw.topology.logical_cpus.max(1) * 2;
+                if *t == 0 || *t > max_threads {
+                    return Err(Error::OutOfBounds {
+                        field: "threads".into(),
+                        value: t.to_string(),
+                        bounds: format!("1..={max_threads}"),
+                    });
+                }
+            }
+        }
+        SweepWorkload::ShellCommand { command } => {
+            if command.trim().is_empty() {
+                return Err(Error::InvalidInput(
+                    "custom benchmark command (--cmd) cannot be empty".into(),
+                ));
+            }
+        }
+        SweepWorkload::Command { program, .. } => {
+            if program.trim().is_empty() {
+                return Err(Error::InvalidInput(
+                    "custom benchmark program cannot be empty".into(),
+                ));
+            }
+        }
+    }
+
+    let mut planned = Vec::with_capacity(config.steps.len());
+    for &margin in &config.steps {
+        let step_ops = co::set_co_all(transport, hw, margin, config.allow_extreme, true)?;
+        planned.extend(step_ops);
+    }
+
+    Ok(planned)
+}

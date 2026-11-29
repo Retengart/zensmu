@@ -187,6 +187,81 @@ pub struct TestCommand {
 }
 
 #[derive(Debug, Args)]
+pub struct SweepCommand {
+    /// Comma-separated all-core CO offsets to test (e.g. "0,-10,-15,-20,-25,-30";
+    /// defaults to a safe sequence capped at the CPU's soft floor)
+    #[arg(
+        long,
+        value_name = "LIST",
+        allow_hyphen_values = true,
+        conflicts_with_all = ["start", "end", "step"]
+    )]
+    pub steps: Option<String>,
+
+    /// Starting CO offset for range generation (default: 0)
+    #[arg(long, value_name = "N", allow_hyphen_values = true)]
+    pub start: Option<i32>,
+
+    /// Ending CO offset for range generation (default: CPU soft floor, capped at -30)
+    #[arg(long, value_name = "N", allow_hyphen_values = true)]
+    pub end: Option<i32>,
+
+    /// Step size for range generation (default: 5)
+    #[arg(long, value_name = "N", allow_hyphen_values = true)]
+    pub step: Option<i32>,
+
+    /// Stress duration per CO step for the built-in all-core workload (e.g. 30s, 2m; ignored with --cmd / --)
+    #[arg(short = 'd', long, default_value = "30s", value_name = "DURATION")]
+    pub duration: String,
+
+    /// Built-in deterministic all-core stress workload (mixed, integer, fp, cache)
+    #[arg(short = 'w', long, value_enum, default_value_t = BenchWorkloadArg::Mixed)]
+    pub workload: BenchWorkloadArg,
+
+    /// Worker thread count for the built-in all-core workload (default: all logical CPUs)
+    #[arg(short = 't', long, value_name = "N")]
+    pub threads: Option<usize>,
+
+    /// Custom shell command to run at each CO step instead of the built-in workload
+    /// (receives ZENSMU_SWEEP_CO and ZENSMU_SWEEP_STEP in the environment)
+    #[arg(
+        short = 'c',
+        long,
+        value_name = "SHELL_CMD",
+        conflicts_with = "command"
+    )]
+    pub cmd: Option<String>,
+
+    /// Cooldown wait between consecutive CO steps (e.g. 3s, 5s, 0s)
+    #[arg(long, default_value = "3s", value_name = "DURATION")]
+    pub cooldown: String,
+
+    /// Telemetry and progress poll interval (e.g. 500ms, 1s; minimum 100ms)
+    #[arg(short = 'i', long, default_value = "500ms", value_name = "DURATION")]
+    pub interval: String,
+
+    /// Keep the deepest passing CO offset applied after the sweep instead of restoring pre-sweep state
+    #[arg(long)]
+    pub keep_last_passed: bool,
+
+    /// Render the results as a GitHub-Flavored Markdown comparison table
+    #[arg(short = 'm', long)]
+    pub markdown: bool,
+
+    /// Write the rendered report (Markdown, JSON, or text table) to a file
+    #[arg(short = 'o', long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
+
+    /// Stream custom command stdout/stderr directly to the terminal instead of capturing it
+    #[arg(long)]
+    pub show_cmd_output: bool,
+
+    /// Custom benchmark program and arguments after `--` (alternative to --cmd)
+    #[arg(last = true, value_name = "CMD")]
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
 pub struct ExportCommand {
     /// Listen address for the HTTP/1.1 Prometheus exporter (default: 127.0.0.1:9452)
     #[arg(long, default_value = DEFAULT_METRICS_LISTEN, value_name = "ADDR")]

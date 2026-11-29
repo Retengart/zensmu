@@ -7,6 +7,7 @@ mod mutation;
 mod persist;
 mod profile;
 mod signal;
+mod sweep;
 mod tuning;
 
 #[cfg(test)]
@@ -107,6 +108,7 @@ pub(crate) fn run(cli: &Cli) -> Result<CliOutcome> {
         }
         Command::Record(rec_cmd) => monitoring::cmd_record(cli, &transport, rec_cmd),
         Command::Test(test_cmd) => bench::cmd_test(cli, &transport, test_cmd),
+        Command::Sweep(sweep_cmd) => sweep::cmd_sweep(cli, &transport, sweep_cmd),
         Command::Export(export_cmd) => monitoring::cmd_export(cli, &transport, export_cmd),
         Command::Top { interval } => monitoring::cmd_top(cli, &transport, interval),
         Command::Profile { action } => profile::cmd_profile(cli, &transport, action),

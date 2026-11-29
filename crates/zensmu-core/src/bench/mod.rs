@@ -9,6 +9,7 @@
 
 mod mce;
 mod runner;
+pub mod sweep;
 mod system;
 #[cfg(test)]
 mod tests;

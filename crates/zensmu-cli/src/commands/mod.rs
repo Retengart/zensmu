@@ -9,7 +9,7 @@ mod tests;
 
 pub use monitoring::{
     ExportAction, ExportCommand, ExportServiceAction, RecordAction, RecordCommand, RecordFormatArg,
-    RecordServiceAction, TelemetryAction, TestCommand,
+    RecordServiceAction, SweepCommand, TelemetryAction, TestCommand,
 };
 pub use system::{DriverAction, PersistAction, PersistCommand, ProfileAction};
 pub use tuning::{ApuAction, CoAction, PboAction, ShaperAction};
@@ -163,6 +163,10 @@ pub enum Command {
     /// Run per-core Curve Optimizer stability tester / core-cycler (unprivileged; --rollback-on-fail requires root)
     #[command(visible_alias = "bench")]
     Test(TestCommand),
+
+    /// Sweep all-core Curve Optimizer steps with a built-in stress test or custom command, stopping on first issue (requires root)
+    #[command(visible_alias = "undervolt-test")]
+    Sweep(SweepCommand),
 
     /// Export live PM table telemetry as an unprivileged Prometheus / OpenMetrics HTTP endpoint
     Export(ExportCommand),

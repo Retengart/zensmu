@@ -111,8 +111,10 @@ sudo zensmu shaper set --freq high --temp med=-15
 sudo zensmu pbo set --ppt 105W --tdc 80A --edc 150A --tctl 85C --scalar 1 --fmax 5550
 sudo zensmu apu set --stapm 25W --fast 35W --slow 28W --tdc-soc 15A --apu-skin 70C --mode max-performance
 
-# Per-core stability test, recording (CSV/JSONL/PTS) & Prometheus exporter
+# Per-core stability test, automated undervolt sweep, recording & Prometheus exporter
 sudo zensmu test --duration 30s --workload mixed --rollback-on-fail
+sudo zensmu sweep --steps 0,-10,-15,-20,-25,-30 --markdown          # built-in all-core stress
+sudo zensmu sweep --steps 0,-15,-20,-25,-30 --markdown -- stress-ng --cpu 0 --timeout 60s --verify
 zensmu record --interval 1s --duration 10m --pts-name ryzen-co20
 zensmu export --listen 127.0.0.1:9452          # or: zensmu export service enable
 

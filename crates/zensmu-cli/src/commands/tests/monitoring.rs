@@ -342,3 +342,88 @@ fn parses_export_and_export_service_subcommands() {
         })
     ));
 }
+
+#[test]
+fn parses_sweep_builtin_range_and_custom_command_flags() {
+    let default_sweep = Cli::try_parse_from(["zensmu", "sweep"]).unwrap();
+    match default_sweep.command {
+        Command::Sweep(s) => {
+            assert_eq!(s.steps, None);
+            assert_eq!(s.start, None);
+            assert_eq!(s.end, None);
+            assert_eq!(s.step, None);
+            assert_eq!(s.duration, "30s");
+            assert_eq!(s.workload, BenchWorkloadArg::Mixed);
+            assert_eq!(s.threads, None);
+            assert_eq!(s.cmd, None);
+            assert!(s.command.is_empty());
+            assert_eq!(s.cooldown, "3s");
+            assert_eq!(s.interval, "500ms");
+            assert!(!s.keep_last_passed);
+            assert!(!s.markdown);
+            assert_eq!(s.output, None);
+            assert!(!s.show_cmd_output);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    let custom_shell = Cli::try_parse_from([
+        "zensmu",
+        "undervolt-test",
+        "--steps",
+        "0,-15,-20,-25,-30",
+        "--cmd",
+        "stress-ng --cpu 0 --timeout 60s --verify",
+        "--cooldown",
+        "5s",
+        "--markdown",
+        "--keep-last-passed",
+        "-o",
+        "/tmp/sweep.md",
+    ])
+    .unwrap();
+    match custom_shell.command {
+        Command::Sweep(s) => {
+            assert_eq!(s.steps.as_deref(), Some("0,-15,-20,-25,-30"));
+            assert_eq!(
+                s.cmd.as_deref(),
+                Some("stress-ng --cpu 0 --timeout 60s --verify")
+            );
+            assert_eq!(s.cooldown, "5s");
+            assert!(s.markdown);
+            assert!(s.keep_last_passed);
+            assert_eq!(s.output, Some(PathBuf::from("/tmp/sweep.md")));
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    let trailing = Cli::try_parse_from([
+        "zensmu",
+        "sweep",
+        "--start",
+        "0",
+        "--end",
+        "-25",
+        "--step",
+        "-5",
+        "--",
+        "stress-ng",
+        "--cpu",
+        "0",
+        "--verify",
+    ])
+    .unwrap();
+    match trailing.command {
+        Command::Sweep(s) => {
+            assert_eq!(s.start, Some(0));
+            assert_eq!(s.end, Some(-25));
+            assert_eq!(s.step, Some(-5));
+            assert_eq!(s.command, vec!["stress-ng", "--cpu", "0", "--verify"]);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    // --steps conflicts with --start/--end/--step and --cmd conflicts with trailing --
+    assert!(Cli::try_parse_from(["zensmu", "sweep", "--steps", "0,-10", "--end", "-20"]).is_err());
+    assert!(Cli::try_parse_from(["zensmu", "sweep", "--cmd", "true", "--", "true"]).is_err());
+}

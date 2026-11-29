@@ -2,6 +2,7 @@
 
 use super::types::PboGetOutput;
 use std::sync::OnceLock;
+use zensmu_core::bench::sweep::SweepReport;
 use zensmu_core::bench::{BenchReport, CoreBenchStatus};
 use zensmu_core::driver::{DriverStatus, BLOCKS_UNSIGNED_MODULES_SUFFIX};
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
@@ -505,6 +506,122 @@ pub fn format_bench_report(report: &BenchReport) -> String {
             "Tip: Reduce negative Curve Optimizer offset (e.g. +5 toward 0) on failed core(s): {}",
             format_cpu_list(&report.failed_cores)
         );
+    }
+
+    out
+}
+
+pub fn format_sweep_report(report: &SweepReport) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let header_cpu = match report.cpu_brand.as_deref() {
+        Some(brand) if !brand.is_empty() => format!("{brand} ({})", report.codename),
+        _ => report.codename.clone(),
+    };
+    let _ = writeln!(out, "Undervolt Sweep — {header_cpu}");
+    let _ = writeln!(
+        out,
+        "========================================================================================"
+    );
+    let _ = writeln!(out, "Workload         : {}", report.workload_label);
+    let _ = writeln!(out, "Total Duration   : {:.1}s", report.total_duration_secs);
+    let _ = writeln!(
+        out,
+        "Kernel MCE Log   : {}",
+        if report.dmesg_readable {
+            "readable"
+        } else {
+            "unreadable (run with sudo or grant dmesg/journalctl access for full MCE log detection)"
+        }
+    );
+    let verdict = if report.passed {
+        "PASSED".to_string()
+    } else if report.cancelled {
+        "CANCELLED".to_string()
+    } else {
+        "STOPPED ON ERROR".to_string()
+    };
+    let _ = writeln!(out, "Result           : {verdict}");
+    if let Some(best) = report.last_passed_co {
+        let _ = writeln!(out, "Deepest Passing  : CO {best}");
+    }
+    if let Some(ref restored) = report.restored_state {
+        let _ = writeln!(out, "Post-Sweep State : {restored}");
+    }
+
+    if !report.results.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "{:<11} {:<15} {:>17} {:>13} {:>16} {:>8} {:>9}",
+            "CO",
+            "STATUS",
+            "TCTL PEAK / AVG",
+            "AVG ALL-CORE",
+            "PPT PEAK / AVG",
+            "TIME",
+            "MCE CE/UE"
+        );
+        let _ = writeln!(
+            out,
+            "{:-<11} {:-<15} {:->17} {:->13} {:->16} {:->8} {:->9}",
+            "", "", "", "", "", "", ""
+        );
+        for r in &report.results {
+            let co_label = if r.co_margin == 0 {
+                "0 (stock)".to_string()
+            } else if r.co_margin > 0 {
+                format!("+{}", r.co_margin)
+            } else {
+                r.co_margin.to_string()
+            };
+            let temp = match (r.peak_temp_c, r.avg_temp_c) {
+                (Some(p), Some(a)) => format!("{p:.1} / {a:.1} °C"),
+                (Some(p), None) => format!("{p:.1} °C"),
+                (None, Some(a)) => format!("{a:.1} °C"),
+                (None, None) => "n/a".into(),
+            };
+            let clk = r
+                .avg_all_core_mhz
+                .map(|m| format!("{m:.0} MHz"))
+                .unwrap_or_else(|| "n/a".into());
+            let pwr = match (r.peak_power_w, r.avg_power_w) {
+                (Some(p), Some(a)) => format!("{p:.1} / {a:.1} W"),
+                (Some(p), None) => format!("{p:.1} W"),
+                (None, Some(a)) => format!("{a:.1} W"),
+                (None, None) => "n/a".into(),
+            };
+            let mce = format!("{}/{}", r.mce_delta_corrected, r.mce_delta_uncorrected);
+            let _ = writeln!(
+                out,
+                "{:<11} {:<15} {:>17} {:>13} {:>16} {:>7.1}s {:>9}",
+                co_label,
+                r.status.table_label(r.exit_code),
+                temp,
+                clk,
+                pwr,
+                r.duration_secs,
+                mce
+            );
+        }
+    }
+
+    let failures: Vec<_> = report
+        .results
+        .iter()
+        .filter(|r| r.error.is_some() || !r.new_mce_lines.is_empty())
+        .collect();
+    if !failures.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "Failure Details:");
+        for r in failures {
+            let msg = r.error.as_deref().unwrap_or(r.status.as_str());
+            let _ = writeln!(out, "  - CO {}: {msg}", r.co_margin);
+            for line in &r.new_mce_lines {
+                let _ = writeln!(out, "      MCE: {line}");
+            }
+        }
     }
 
     out
