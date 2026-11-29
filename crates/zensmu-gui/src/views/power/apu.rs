@@ -4,7 +4,7 @@ use crate::app::ZensmuApp;
 use crate::views::theme::*;
 use crate::views::widgets::{
     capability_disabled_hint, card_frame, cta_button, fused_soft_note, grid_header_row, opt_f32,
-    render_extreme_warning, render_limit_slider_row, split_or_wrap_row, tinted_pill,
+    render_extreme_warning, render_limit_slider_row, soft_max_note, split_or_wrap_row, tinted_pill,
     LimitSliderRow,
 };
 use eframe::egui::{self, RichText, Ui};
@@ -17,6 +17,18 @@ use zensmu_core::ops::apu::{
 };
 use zensmu_core::ops::pbo::FusedLimits;
 use zensmu_core::types::ApuPowerMode;
+
+fn apu_time_range_note() -> String {
+    format!("Range {APU_TIME_MIN_S}–{APU_TIME_MAX_S} s")
+}
+
+fn power_mode_label(mode: Option<ApuPowerMode>) -> &'static str {
+    match mode {
+        None => "Keep Current",
+        Some(ApuPowerMode::MaxPerformance) => "Max Performance",
+        Some(ApuPowerMode::PowerSaving) => "Power Saving",
+    }
+}
 
 pub(super) fn render_apu_dptc_card(
     app: &mut ZensmuApp,
@@ -92,7 +104,7 @@ pub(super) fn render_apu_dptc_card(
                         live_display: opt_f32(app.apu_editor.live_stapm_w, "W"),
                         live_is_muted: false,
                         note: if stapm_supported {
-                            format!("Soft max ≤ {APU_POWER_SOFT_MAX_W} W")
+                            soft_max_note(APU_POWER_SOFT_MAX_W, "W")
                         } else {
                             capability_disabled_hint(app.apu_editor.live_stapm_w.is_some()).into()
                         },
@@ -208,7 +220,7 @@ pub(super) fn render_apu_dptc_card(
                         live_display: "—".into(),
                         live_is_muted: true,
                         note: if stapm_time_supported {
-                            format!("Range {APU_TIME_MIN_S}–{APU_TIME_MAX_S} s")
+                            apu_time_range_note()
                         } else {
                             capability_disabled_hint(false).into()
                         },
@@ -233,7 +245,7 @@ pub(super) fn render_apu_dptc_card(
                         live_display: "—".into(),
                         live_is_muted: true,
                         note: if slow_time_supported {
-                            format!("Range {APU_TIME_MIN_S}–{APU_TIME_MAX_S} s")
+                            apu_time_range_note()
                         } else {
                             capability_disabled_hint(false).into()
                         },
@@ -288,7 +300,7 @@ pub(super) fn render_apu_dptc_card(
                         live_display: opt_f32(app.apu_editor.live_edc_soc_a, "A"),
                         live_is_muted: false,
                         note: if edc_soc_supported {
-                            format!("Soft max ≤ {APU_SOC_EDC_SOFT_MAX_A} A")
+                            soft_max_note(APU_SOC_EDC_SOFT_MAX_A, "A")
                         } else {
                             capability_disabled_hint(app.apu_editor.live_edc_soc_a.is_some()).into()
                         },
@@ -313,7 +325,7 @@ pub(super) fn render_apu_dptc_card(
                         live_display: opt_f32(app.apu_editor.live_apu_skin_temp_c, "°C"),
                         live_is_muted: false,
                         note: if apu_skin_supported {
-                            format!("Soft max ≤ {APU_SKIN_TEMP_SOFT_MAX_C} °C")
+                            soft_max_note(APU_SKIN_TEMP_SOFT_MAX_C, "°C")
                         } else {
                             capability_disabled_hint(app.apu_editor.live_apu_skin_temp_c.is_some())
                                 .into()
@@ -339,7 +351,7 @@ pub(super) fn render_apu_dptc_card(
                         live_display: opt_f32(app.apu_editor.live_dgpu_skin_temp_c, "°C"),
                         live_is_muted: false,
                         note: if dgpu_skin_supported {
-                            format!("Soft max ≤ {APU_SKIN_TEMP_SOFT_MAX_C} °C")
+                            soft_max_note(APU_SKIN_TEMP_SOFT_MAX_C, "°C")
                         } else {
                             capability_disabled_hint(
                                 app.apu_editor.live_dgpu_skin_temp_c.is_some(),
@@ -365,11 +377,7 @@ pub(super) fn render_apu_dptc_card(
                         RichText::new("Power Mode").color(TEXT_MUTED)
                     });
                     ui.add_enabled_ui(supported, |ui| {
-                        let selected_label = match app.apu_editor.power_mode {
-                            None => "Keep Current",
-                            Some(ApuPowerMode::MaxPerformance) => "Max Performance",
-                            Some(ApuPowerMode::PowerSaving) => "Power Saving",
-                        };
+                        let selected_label = power_mode_label(app.apu_editor.power_mode);
                         egui::ComboBox::from_id_salt("apu_power_mode_combo")
                             .width(170.0)
                             .selected_text(selected_label)
@@ -377,20 +385,22 @@ pub(super) fn render_apu_dptc_card(
                                 ui.selectable_value(
                                     &mut app.apu_editor.power_mode,
                                     None,
-                                    "Keep Current",
+                                    power_mode_label(None),
                                 );
                                 if has_perf {
+                                    let opt = Some(ApuPowerMode::MaxPerformance);
                                     ui.selectable_value(
                                         &mut app.apu_editor.power_mode,
-                                        Some(ApuPowerMode::MaxPerformance),
-                                        "Max Performance",
+                                        opt,
+                                        power_mode_label(opt),
                                     );
                                 }
                                 if has_save {
+                                    let opt = Some(ApuPowerMode::PowerSaving);
                                     ui.selectable_value(
                                         &mut app.apu_editor.power_mode,
-                                        Some(ApuPowerMode::PowerSaving),
-                                        "Power Saving",
+                                        opt,
+                                        power_mode_label(opt),
                                     );
                                 }
                             });

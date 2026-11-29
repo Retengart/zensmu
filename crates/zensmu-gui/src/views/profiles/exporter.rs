@@ -2,7 +2,9 @@
 
 use crate::app::{ToastLevel, ZensmuApp};
 use crate::views::theme::*;
-use crate::views::widgets::{card_frame, cta_button, muted_pill, split_or_wrap_row, tinted_pill};
+use crate::views::widgets::{
+    card_frame, cta_button, muted_pill, split_or_wrap_row, tinted_pill, user_service_toggle_tooltip,
+};
 use eframe::egui::{self, RichText, Ui};
 use zensmu_core::metrics::{DEFAULT_METRICS_LISTEN, USER_EXPORTER_SERVICE_NAME};
 
@@ -30,8 +32,10 @@ pub(super) fn render_exporter_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui:
             "exporter_card_header",
             |ui| {
                 ui.label(
-                    RichText::new(format!("Prometheus / OpenMetrics Exporter ({service_name})"))
-                        .strong(),
+                    RichText::new(format!(
+                        "Prometheus / OpenMetrics Exporter ({service_name})"
+                    ))
+                    .strong(),
                 );
                 if exporter.active {
                     tinted_pill(ui, "Exporter: ACTIVE", ACCENT_EMERALD, PILL_ALPHA_EMERALD);
@@ -57,19 +61,14 @@ pub(super) fn render_exporter_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui:
                     refresh_exporter = true;
                 }
 
-                let hover = if !exporter.installed {
-                    "zensmu-exporter.service is not installed in /usr/lib/systemd/user/ or ~/.config/systemd/user/"
-                } else if exporter.enabled {
-                    "Run `systemctl --user disable --now zensmu-exporter.service` (unprivileged)"
-                } else {
-                    "Run `systemctl --user enable --now zensmu-exporter.service` (unprivileged)"
-                };
+                let hover = user_service_toggle_tooltip(
+                    USER_EXPORTER_SERVICE_NAME,
+                    exporter.installed,
+                    exporter.enabled,
+                );
                 if exporter.enabled {
                     if ui
-                        .add_enabled(
-                            exporter.installed,
-                            egui::Button::new("Disable Exporter"),
-                        )
+                        .add_enabled(exporter.installed, egui::Button::new("Disable Exporter"))
                         .on_hover_text(hover)
                         .clicked()
                     {
@@ -94,7 +93,11 @@ pub(super) fn render_exporter_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui:
             .striped(true)
             .spacing([16.0, 6.0])
             .show(ui, |ui| {
-                ui.label(RichText::new("User service state").small().color(TEXT_MUTED));
+                ui.label(
+                    RichText::new("User service state")
+                        .small()
+                        .color(TEXT_MUTED),
+                );
                 let state_color = if exporter.active {
                     ACCENT_EMERALD
                 } else if exporter.enabled {

@@ -6,6 +6,13 @@ use zensmu_core::ops::apu::ApuSetRequest;
 use zensmu_core::ops::pbo::PboSetRequest;
 use zensmu_core::types::{ApuPowerMode, CurveShaperState, FreqTier, ShaperTierMargins};
 
+pub const TITLE_RESET_BOOT_BASELINE: &str = "Reset to Boot Baseline";
+pub const TITLE_PERSIST_EDITOR_ENABLE: &str = "Persist Editor TOML & Enable Boot Service";
+pub const TITLE_PERSIST_LIVE_ENABLE: &str = "Persist Live SMU & Enable Boot Service";
+pub const TITLE_ENABLE_BOOT_SERVICE: &str = "Enable Boot Service";
+pub const TITLE_DISABLE_BOOT_SERVICE: &str = "Disable Boot Service";
+pub const TITLE_COLLECT_HARDWARE_REPORT: &str = "Collect Hardware Report";
+
 /// Structured representation of a `zensmu` CLI invocation requested by the GUI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
@@ -210,15 +217,15 @@ impl CliAction {
                 if *dry_run {
                     "Preview Reset to Boot Baseline".into()
                 } else {
-                    "Reset to Boot Baseline".into()
+                    TITLE_RESET_BOOT_BASELINE.into()
                 }
             }
             Self::PersistSave {
                 from_path, enable, ..
             } => match (from_path.is_some(), *enable) {
-                (true, true) => "Persist Editor TOML & Enable Boot Service".into(),
+                (true, true) => TITLE_PERSIST_EDITOR_ENABLE.into(),
                 (true, false) => "Persist Editor TOML Profile".into(),
-                (false, true) => "Persist Live SMU & Enable Boot Service".into(),
+                (false, true) => TITLE_PERSIST_LIVE_ENABLE.into(),
                 (false, false) => "Persist Live SMU Profile".into(),
             },
             Self::PersistSetService {
@@ -226,14 +233,14 @@ impl CliAction {
                 remove_profile,
                 ..
             } => match (*enable, *remove_profile) {
-                (true, _) => "Enable Boot Service".into(),
+                (true, _) => TITLE_ENABLE_BOOT_SERVICE.into(),
                 (false, true) => "Disable Boot Service & Remove Profile".into(),
-                (false, false) => "Disable Boot Service".into(),
+                (false, false) => TITLE_DISABLE_BOOT_SERVICE.into(),
             },
             Self::ClearBootGuard => "Clear Boot-Loop Crash Guard".into(),
             Self::DriverLoad => "Load ryzen_smu Driver".into(),
             Self::DriverInstall { .. } => "Install ryzen_smu Driver".into(),
-            Self::Report { .. } => "Collect Hardware Report".into(),
+            Self::Report { .. } => TITLE_COLLECT_HARDWARE_REPORT.into(),
         }
     }
 

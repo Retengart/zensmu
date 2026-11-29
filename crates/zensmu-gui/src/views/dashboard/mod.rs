@@ -7,6 +7,7 @@ use crate::app::ZensmuApp;
 use crate::views::theme::*;
 use crate::views::widgets::{
     card_frame, cta_button, render_tab_header, split_or_wrap_row, tinted_pill,
+    REPORT_ON_GITHUB_LABEL,
 };
 use eframe::egui::{self, Color32, RichText, Ui};
 use egui_plot::PlotPoints;
@@ -48,7 +49,7 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
             );
             ui.add_space(6.0);
             if ui
-                .add(cta_button("Report on GitHub", CTA_EMERALD))
+                .add(cta_button(REPORT_ON_GITHUB_LABEL, CTA_EMERALD))
                 .on_hover_text(
                     "Collect privacy-safe CPU & non-zero PM table diagnostics to add support",
                 )

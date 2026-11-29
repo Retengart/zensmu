@@ -10,7 +10,7 @@ use crate::app::{ToastLevel, ZensmuApp};
 use crate::elevate::CliAction;
 use eframe::egui::{self, RichText, Ui};
 use std::collections::BTreeMap;
-use zensmu_core::error::OVERCLOCKING_LOCKED_HINT;
+use zensmu_core::error::{OVERCLOCKING_LOCKED_HINT, OVERCLOCKING_LOCKED_TITLE};
 use zensmu_core::ops::co::{IGPU_CO_MAX, IGPU_CO_MIN, IGPU_CO_SOFT_MIN};
 use zensmu_core::types::CoreInfo;
 
@@ -43,7 +43,7 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                RichText::new("Overclocking locked by CPU/BIOS (Overclockable: no)")
+                RichText::new(OVERCLOCKING_LOCKED_TITLE)
                     .strong()
                     .color(ACCENT_AMBER),
             );

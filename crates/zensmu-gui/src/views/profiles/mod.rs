@@ -5,7 +5,7 @@ mod persistence;
 mod recorder;
 
 use crate::app::ZensmuApp;
-use crate::elevate::CliAction;
+use crate::elevate::{CliAction, TITLE_RESET_BOOT_BASELINE};
 use crate::views::theme::*;
 use crate::views::widgets::{card_frame, cta_button, muted_pill, render_tab_header, tinted_pill};
 use eframe::egui::{self, RichText, Ui};
@@ -14,6 +14,8 @@ use persistence::render_persistence_card;
 use recorder::render_recorder_card;
 use zensmu_core::hw::identity::driver_has_false_ok_bug;
 use zensmu_core::transport::sysfs::{DEFAULT_LOCK_PATH, DEFAULT_SYSFS_PATH};
+
+pub(super) const BOOT_GUARD_TRIPPED_LABEL: &str = "TRIPPED — auto-apply halted";
 
 /// Tab 5: Declarative TOML Profiles, Rollback/Reset, Boot-Loop Guard, and Driver Safety Status.
 pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
@@ -179,7 +181,7 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
                 if ui
                     .add_enabled(
                         has_hw && !busy,
-                        egui::Button::new("Reset to Boot Baseline"),
+                        egui::Button::new(TITLE_RESET_BOOT_BASELINE),
                     )
                     .clicked()
                 {
@@ -195,7 +197,7 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
                 if app.profile_editor.boot_guard_tripped {
                     tinted_pill(
                         ui,
-                        "TRIPPED — auto-apply halted",
+                        BOOT_GUARD_TRIPPED_LABEL,
                         ACCENT_CRIMSON,
                         PILL_ALPHA_CRIMSON,
                     );

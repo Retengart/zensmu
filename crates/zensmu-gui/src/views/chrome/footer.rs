@@ -2,7 +2,10 @@
 
 use crate::app::{error_message_suggests_report, ToastLevel, ZensmuApp, TELEMETRY_RING_CAPACITY};
 use crate::views::theme::*;
-use crate::views::widgets::{format_interval_label, panel_frame, split_or_wrap_row};
+use crate::views::widgets::{
+    format_interval_label, panel_frame, split_or_wrap_row, REPORT_GITHUB_TOOLTIP,
+    REPORT_ON_GITHUB_LABEL,
+};
 use eframe::egui::{self, RichText, Stroke};
 
 /// Bottom status bar showing last command toast / spinner and telemetry sampling status.
@@ -57,14 +60,11 @@ pub fn render_bottom_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                         if toast.level == ToastLevel::Error
                             && error_message_suggests_report(&toast.message)
                         {
-                            let raw_pm = toast
-                                .message
-                                .to_ascii_lowercase()
-                                .contains("pm table");
+                            let raw_pm = toast.message.to_ascii_lowercase().contains("pm table");
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Report on GitHub")
+                                        RichText::new(REPORT_ON_GITHUB_LABEL)
                                             .small()
                                             .strong()
                                             .color(ACCENT_CYAN),
@@ -73,9 +73,7 @@ pub fn render_bottom_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                                     .stroke(Stroke::new(1.0_f32, ACCENT_CYAN.linear_multiply(0.55)))
                                     .corner_radius(egui::CornerRadius::same(10)),
                                 )
-                                .on_hover_text(
-                                    "Collect privacy-safe hardware diagnostics & open a GitHub issue",
-                                )
+                                .on_hover_text(REPORT_GITHUB_TOOLTIP)
                                 .clicked()
                             {
                                 open_report_from_toast = Some(raw_pm);

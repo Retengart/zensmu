@@ -3,7 +3,9 @@
 use super::state::{DryRunModal, StatusToast, ToastLevel};
 use super::tuning::finite_positive_u32;
 use super::ZensmuApp;
-use crate::elevate::{CliAction, ElevatedResult, ReportPayload, StatusPayload};
+use crate::elevate::{
+    CliAction, ElevatedResult, ReportPayload, StatusPayload, TITLE_COLLECT_HARDWARE_REPORT,
+};
 use eframe::egui;
 use std::fs;
 use std::path::PathBuf;
@@ -14,6 +16,12 @@ use zensmu_core::ops::pbo::PboStatus;
 use zensmu_core::report::{collect_debug_report, ReportOptions};
 use zensmu_core::safety::snapshot::SmuStateSnapshot;
 use zensmu_core::transport::sysfs::SysfsTransport;
+
+const ERR_COMMAND_ALREADY_RUNNING: &str = "Another SMU command is already running — please wait.";
+
+fn format_invalid_toml(err: &impl std::fmt::Display) -> String {
+    format!("Invalid TOML: {err}")
+}
 
 impl ZensmuApp {
     pub fn set_toast(&mut self, level: ToastLevel, message: impl Into<String>) {
@@ -27,10 +35,7 @@ impl ZensmuApp {
     /// Dispatch a `zensmu` CLI action on the background thread.
     pub fn dispatch_cli(&mut self, action: CliAction, ctx: &egui::Context) {
         if self.runner.is_busy() {
-            self.set_toast(
-                ToastLevel::Warning,
-                "Another SMU command is already running — please wait.",
-            );
+            self.set_toast(ToastLevel::Warning, ERR_COMMAND_ALREADY_RUNNING);
             return;
         }
         self.runner.dispatch(action, ctx.clone());
@@ -82,7 +87,7 @@ impl ZensmuApp {
         let profile = match Profile::from_toml_str(&self.profile_editor.toml_text) {
             Ok(p) => p,
             Err(e) => {
-                self.set_toast(ToastLevel::Error, format!("Invalid TOML: {e}"));
+                self.set_toast(ToastLevel::Error, format_invalid_toml(&e));
                 return;
             }
         };
@@ -146,15 +151,8 @@ impl ZensmuApp {
         }
     }
 
-    /// Write the editor TOML buffer to a temporary file and run `profile apply --dry-run --json`.
-    pub fn preview_apply_profile(&mut self, ctx: &egui::Context) {
-        // Validate locally first so malformed TOML never spawns pkexec.
-        if !self.validate_editor_toml_for_persist() {
-            return;
-        }
-
-        let tmp_path =
-            std::env::temp_dir().join(format!("zensmu-gui-profile-{}.toml", std::process::id()));
+    fn stage_temp_profile(&mut self, prefix: &str) -> Option<PathBuf> {
+        let tmp_path = std::env::temp_dir().join(format!("{prefix}-{}.toml", std::process::id()));
         if let Err(e) = fs::write(&tmp_path, &self.profile_editor.toml_text) {
             self.set_toast(
                 ToastLevel::Error,
@@ -163,8 +161,21 @@ impl ZensmuApp {
                     tmp_path.display()
                 ),
             );
+            return None;
+        }
+        Some(tmp_path)
+    }
+
+    /// Write the editor TOML buffer to a temporary file and run `profile apply --dry-run --json`.
+    pub fn preview_apply_profile(&mut self, ctx: &egui::Context) {
+        // Validate locally first so malformed TOML never spawns pkexec.
+        if !self.validate_editor_toml_for_persist() {
             return;
         }
+
+        let Some(tmp_path) = self.stage_temp_profile("zensmu-gui-profile") else {
+            return;
+        };
 
         self.staging_profile_path = Some(tmp_path.clone());
         self.dispatch_cli(
@@ -200,7 +211,7 @@ impl ZensmuApp {
         let profile = match Profile::from_toml_str(&self.profile_editor.toml_text) {
             Ok(p) => p,
             Err(e) => {
-                let msg = format!("Invalid TOML: {e}");
+                let msg = format_invalid_toml(&e);
                 self.profile_editor.validation = Some(Err(msg.clone()));
                 self.set_toast(ToastLevel::Error, msg);
                 return false;
@@ -229,18 +240,9 @@ impl ZensmuApp {
             return;
         }
 
-        let tmp_path =
-            std::env::temp_dir().join(format!("zensmu-gui-persist-{}.toml", std::process::id()));
-        if let Err(e) = fs::write(&tmp_path, &self.profile_editor.toml_text) {
-            self.set_toast(
-                ToastLevel::Error,
-                format!(
-                    "Failed to stage temporary profile '{}': {e}",
-                    tmp_path.display()
-                ),
-            );
+        let Some(tmp_path) = self.stage_temp_profile("zensmu-gui-persist") else {
             return;
-        }
+        };
 
         self.staging_persist_path = Some(tmp_path.clone());
         self.dispatch_cli(
@@ -302,10 +304,7 @@ impl ZensmuApp {
     pub fn refresh_report(&mut self, ctx: &egui::Context) {
         if self.report_modal.include_privileged_probes {
             if self.runner.is_busy() {
-                self.report_modal.status_note = Some((
-                    "Another SMU command is already running — please wait.".into(),
-                    false,
-                ));
+                self.report_modal.status_note = Some((ERR_COMMAND_ALREADY_RUNNING.into(), false));
                 return;
             }
             let note = self.report_modal.note.trim();
@@ -513,7 +512,7 @@ impl ZensmuApp {
                 ElevatedResult::Error { title, message } => {
                     self.cleanup_staging_persist();
                     self.cleanup_staging_profile();
-                    if self.report_modal.open && title == "Collect Hardware Report" {
+                    if self.report_modal.open && title == TITLE_COLLECT_HARDWARE_REPORT {
                         self.report_modal.status_note =
                             Some((format!("Privileged report failed: {message}"), false));
                     }

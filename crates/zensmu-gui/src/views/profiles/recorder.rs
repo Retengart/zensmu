@@ -3,9 +3,10 @@
 use crate::app::{ToastLevel, ZensmuApp};
 use crate::views::theme::*;
 use crate::views::widgets::{
-    card_frame, cta_button, format_bytes_compact, format_duration_mmss, format_record_format_label,
-    format_record_format_short, handle_open_recordings_folder, muted_pill, split_or_wrap_row,
-    tinted_pill,
+    card_frame, cta_button, format_bytes_compact, format_duration_mmss, format_recording_pill,
+    handle_open_recordings_folder, muted_pill, render_record_format_combo, split_or_wrap_row,
+    tinted_pill, user_service_toggle_tooltip, RECORDER_NO_HW_TOOLTIP, START_RECORDING_LABEL,
+    UNPRIVILEGED_NO_PKEXEC_LABEL,
 };
 use eframe::egui::{self, RichText, Ui};
 use zensmu_core::recorder::{
@@ -58,17 +59,14 @@ pub(super) fn render_recorder_card(
                 if is_recording {
                     tinted_pill(
                         ui,
-                        &format!(
-                            "REC · {elapsed} · {live_samples} samples · {}",
-                            format_record_format_short(current_format)
-                        ),
+                        &format_recording_pill(&elapsed, live_samples, current_format),
                         ACCENT_CRIMSON,
                         PILL_ALPHA_CRIMSON,
                     );
                 } else {
                     tinted_pill(
                         ui,
-                        "Unprivileged · no pkexec",
+                        UNPRIVILEGED_NO_PKEXEC_LABEL,
                         ACCENT_EMERALD,
                         PILL_ALPHA_EMERALD,
                     );
@@ -88,20 +86,13 @@ pub(super) fn render_recorder_card(
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Format:").small().color(TEXT_MUTED));
-            ui.add_enabled_ui(!is_recording, |ui| {
-                egui::ComboBox::from_id_salt("recorder_card_format_combo")
-                    .width(150.0)
-                    .selected_text(format_record_format_label(app.recorder.format))
-                    .show_ui(ui, |ui| {
-                        for fmt in [RecordFormat::Csv, RecordFormat::Jsonl, RecordFormat::Pts] {
-                            ui.selectable_value(
-                                &mut app.recorder.format,
-                                fmt,
-                                format_record_format_label(fmt),
-                            );
-                        }
-                    });
-            });
+            render_record_format_combo(
+                ui,
+                "recorder_card_format_combo",
+                150.0,
+                !is_recording,
+                &mut app.recorder.format,
+            );
 
             ui.label(RichText::new("Workload Tag:").small().color(TEXT_MUTED));
             ui.add_enabled(
@@ -130,12 +121,7 @@ pub(super) fn render_recorder_card(
                         pts_result_path(trimmed).display().to_string()
                     }
                 };
-                ui.label(
-                    RichText::new(preview)
-                        .small()
-                        .monospace()
-                        .color(TEXT_MUTED),
-                );
+                ui.label(RichText::new(preview).small().monospace().color(TEXT_MUTED));
             });
         }
 
@@ -156,10 +142,10 @@ pub(super) fn render_recorder_card(
                 let hover = if has_hw {
                     "Start live telemetry recording to disk (unprivileged)"
                 } else {
-                    "Detect ryzen_smu hardware to start live telemetry recording"
+                    RECORDER_NO_HW_TOOLTIP
                 };
                 if ui
-                    .add_enabled(has_hw, cta_button("● Start Recording", CTA_EMERALD))
+                    .add_enabled(has_hw, cta_button(START_RECORDING_LABEL, CTA_EMERALD))
                     .on_hover_text(hover)
                     .clicked()
                 {
@@ -227,9 +213,7 @@ pub(super) fn render_recorder_card(
             ui,
             "recorder_daemon_header",
             |ui| {
-                ui.label(
-                    RichText::new(format!("Background Daemon ({daemon_service})")).strong(),
-                );
+                ui.label(RichText::new(format!("Background Daemon ({daemon_service})")).strong());
                 if daemon.active {
                     tinted_pill(ui, "Daemon: ACTIVE", ACCENT_EMERALD, PILL_ALPHA_EMERALD);
                 } else if daemon.enabled {
@@ -241,13 +225,11 @@ pub(super) fn render_recorder_card(
                 }
             },
             |ui| {
-                let hover = if !daemon.installed {
-                    "zensmu-record.service is not installed in /usr/lib/systemd/user/ or ~/.config/systemd/user/"
-                } else if daemon.enabled {
-                    "Run `systemctl --user disable --now zensmu-record.service` (unprivileged)"
-                } else {
-                    "Run `systemctl --user enable --now zensmu-record.service` (unprivileged)"
-                };
+                let hover = user_service_toggle_tooltip(
+                    USER_RECORD_SERVICE_NAME,
+                    daemon.installed,
+                    daemon.enabled,
+                );
                 if daemon.enabled {
                     if ui
                         .add_enabled(
@@ -278,7 +260,11 @@ pub(super) fn render_recorder_card(
             .striped(true)
             .spacing([16.0, 6.0])
             .show(ui, |ui| {
-                ui.label(RichText::new("User service state").small().color(TEXT_MUTED));
+                ui.label(
+                    RichText::new("User service state")
+                        .small()
+                        .color(TEXT_MUTED),
+                );
                 let state_color = if daemon.active {
                     ACCENT_EMERALD
                 } else if daemon.enabled {
@@ -297,7 +283,11 @@ pub(super) fn render_recorder_card(
                 );
                 ui.end_row();
 
-                ui.label(RichText::new("Default daemon log").small().color(TEXT_MUTED));
+                ui.label(
+                    RichText::new("Default daemon log")
+                        .small()
+                        .color(TEXT_MUTED),
+                );
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(&daemon_output_path)

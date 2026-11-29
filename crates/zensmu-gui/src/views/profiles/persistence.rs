@@ -1,7 +1,11 @@
 //! Boot & resume systemd persistence configuration card.
 
+use super::BOOT_GUARD_TRIPPED_LABEL;
 use crate::app::{PersistConfirmModal, PersistConfirmTarget, ToastLevel, ZensmuApp};
-use crate::elevate::CliAction;
+use crate::elevate::{
+    CliAction, TITLE_DISABLE_BOOT_SERVICE, TITLE_ENABLE_BOOT_SERVICE, TITLE_PERSIST_EDITOR_ENABLE,
+    TITLE_PERSIST_LIVE_ENABLE,
+};
 use crate::views::theme::*;
 use crate::views::widgets::{card_frame, cta_button, muted_pill, split_or_wrap_row, tinted_pill};
 use eframe::egui::{self, RichText, Ui};
@@ -9,6 +13,16 @@ use zensmu_core::safety::persist::{
     DEFAULT_ACTIVE_PROFILE_PATH, DEFAULT_MODULES_LOAD_PATH, DEFAULT_RESUME_HOOK_PATH,
     DEFAULT_SERVICE_NAME,
 };
+
+const DISABLE_REMOVE_PROFILE_LABEL: &str = "Disable & Remove Active Profile";
+
+fn modules_load_step() -> String {
+    format!("Ensure `ryzen_smu` is configured in {DEFAULT_MODULES_LOAD_PATH}")
+}
+
+fn systemctl_step(verb: &str, service_name: &str) -> String {
+    format!("Run `systemctl {verb} {service_name}`")
+}
 
 pub(super) fn render_persistence_card(
     app: &mut ZensmuApp,
@@ -172,7 +186,7 @@ pub(super) fn render_persistence_card(
                 if status.boot_guard_tripped {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
-                            RichText::new("TRIPPED — auto-apply halted")
+                            RichText::new(BOOT_GUARD_TRIPPED_LABEL)
                                 .small()
                                 .strong()
                                 .color(ACCENT_CRIMSON),
@@ -207,22 +221,18 @@ pub(super) fn render_persistence_card(
                 )
                 .clicked()
             {
-                app.persist_confirm = Some(PersistConfirmModal {
-                    title: "Persist Live SMU & Enable Boot Service".into(),
-                    summary: "This will save your current live Ryzen SMU tuning for automatic re-application on boot and resume.".into(),
-                    changes: vec![
-                        format!("Export live SMU state and write {active_path}"),
-                        format!("Ensure `ryzen_smu` is configured in {DEFAULT_MODULES_LOAD_PATH}"),
-                        format!("Run `systemctl enable {service_name}`"),
-                    ],
-                    confirm_label: "Persist & Enable".into(),
-                    is_destructive: false,
-                    target: PersistConfirmTarget::Cli(CliAction::PersistSave {
+                app.persist_confirm = Some(enable_boot_service_modal(
+                    TITLE_PERSIST_LIVE_ENABLE,
+                    "This will save your current live Ryzen SMU tuning for automatic re-application on boot and resume.",
+                    format!("Export live SMU state and write {active_path}"),
+                    service_name,
+                    "Persist & Enable",
+                    PersistConfirmTarget::Cli(CliAction::PersistSave {
                         from_path: None,
                         enable: true,
                         allow_extreme: app.profile_editor.allow_extreme,
                     }),
-                });
+                ));
             }
 
             let editor_non_empty = !app.profile_editor.toml_text.trim().is_empty();
@@ -237,33 +247,29 @@ pub(super) fn render_persistence_card(
                 .clicked()
                 && app.validate_editor_toml_for_persist()
             {
-                app.persist_confirm = Some(PersistConfirmModal {
-                    title: "Persist Editor TOML & Enable Boot Service".into(),
-                    summary: "This will install the validated TOML from the editor below as the active boot profile.".into(),
-                    changes: vec![
-                        format!("Install validated editor TOML to {active_path}"),
-                        format!("Ensure `ryzen_smu` is configured in {DEFAULT_MODULES_LOAD_PATH}"),
-                        format!("Run `systemctl enable {service_name}`"),
-                    ],
-                    confirm_label: "Persist Editor & Enable".into(),
-                    is_destructive: false,
-                    target: PersistConfirmTarget::EditorToml { enable: true },
-                });
+                app.persist_confirm = Some(enable_boot_service_modal(
+                    TITLE_PERSIST_EDITOR_ENABLE,
+                    "This will install the validated TOML from the editor below as the active boot profile.",
+                    format!("Install validated editor TOML to {active_path}"),
+                    service_name,
+                    "Persist Editor & Enable",
+                    PersistConfirmTarget::EditorToml { enable: true },
+                ));
             }
 
             if status.service_enabled {
                 if ui
-                    .add_enabled(!busy, egui::Button::new("Disable Boot Service"))
+                    .add_enabled(!busy, egui::Button::new(TITLE_DISABLE_BOOT_SERVICE))
                     .on_hover_text(
                         "Disable zensmu-apply.service while keeping /etc/zensmu/active.toml on disk",
                     )
                     .clicked()
                 {
                     app.persist_confirm = Some(PersistConfirmModal {
-                        title: "Disable Boot Service".into(),
+                        title: TITLE_DISABLE_BOOT_SERVICE.into(),
                         summary: "Automatic tuning on boot will be disabled. Your saved profile file will remain on disk.".into(),
                         changes: vec![
-                            format!("Run `systemctl disable {service_name}`"),
+                            systemctl_step("disable", service_name),
                             format!("Keep {active_path} intact for future use"),
                         ],
                         confirm_label: "Disable Service".into(),
@@ -288,26 +294,22 @@ pub(super) fn render_persistence_card(
                     "Enable zensmu-apply.service using the existing /etc/zensmu/active.toml"
                 };
                 if ui
-                    .add_enabled(can_enable, egui::Button::new("Enable Boot Service"))
+                    .add_enabled(can_enable, egui::Button::new(TITLE_ENABLE_BOOT_SERVICE))
                     .on_hover_text(hover)
                     .clicked()
                 {
-                    app.persist_confirm = Some(PersistConfirmModal {
-                        title: "Enable Boot Service".into(),
-                        summary: "This will enable automatic application of the existing active profile on boot and resume.".into(),
-                        changes: vec![
-                            format!("Validate existing {active_path}"),
-                            format!("Ensure `ryzen_smu` is configured in {DEFAULT_MODULES_LOAD_PATH}"),
-                            format!("Run `systemctl enable {service_name}`"),
-                        ],
-                        confirm_label: "Enable Service".into(),
-                        is_destructive: false,
-                        target: PersistConfirmTarget::Cli(CliAction::PersistSetService {
+                    app.persist_confirm = Some(enable_boot_service_modal(
+                        TITLE_ENABLE_BOOT_SERVICE,
+                        "This will enable automatic application of the existing active profile on boot and resume.",
+                        format!("Validate existing {active_path}"),
+                        service_name,
+                        "Enable Service",
+                        PersistConfirmTarget::Cli(CliAction::PersistSetService {
                             enable: true,
                             remove_profile: false,
                             allow_extreme: app.profile_editor.allow_extreme,
                         }),
-                    });
+                    ));
                 }
             }
 
@@ -316,7 +318,7 @@ pub(super) fn render_persistence_card(
                     .add_enabled(
                         !busy,
                         egui::Button::new(
-                            RichText::new("Disable & Remove Active Profile").color(ACCENT_CRIMSON),
+                            RichText::new(DISABLE_REMOVE_PROFILE_LABEL).color(ACCENT_CRIMSON),
                         ),
                     )
                     .on_hover_text(
@@ -325,10 +327,10 @@ pub(super) fn render_persistence_card(
                     .clicked()
             {
                 app.persist_confirm = Some(PersistConfirmModal {
-                    title: "Disable & Remove Active Profile".into(),
+                    title: DISABLE_REMOVE_PROFILE_LABEL.into(),
                     summary: "This will disable boot persistence and delete the active boot profile file.".into(),
                     changes: vec![
-                        format!("Run `systemctl disable {service_name}`"),
+                        systemctl_step("disable", service_name),
                         format!("Delete {active_path}"),
                     ],
                     confirm_label: "Disable & Remove".into(),
@@ -342,4 +344,26 @@ pub(super) fn render_persistence_card(
             }
         });
     });
+}
+
+fn enable_boot_service_modal(
+    title: &str,
+    summary: &str,
+    profile_step: String,
+    service_name: &str,
+    confirm_label: &str,
+    target: PersistConfirmTarget,
+) -> PersistConfirmModal {
+    PersistConfirmModal {
+        title: title.into(),
+        summary: summary.into(),
+        changes: vec![
+            profile_step,
+            modules_load_step(),
+            systemctl_step("enable", service_name),
+        ],
+        confirm_label: confirm_label.into(),
+        is_destructive: false,
+        target,
+    }
 }

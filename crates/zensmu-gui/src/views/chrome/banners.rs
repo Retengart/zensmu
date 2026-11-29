@@ -3,9 +3,12 @@
 use crate::app::{ToastLevel, ZensmuApp};
 use crate::elevate::CliAction;
 use crate::views::theme::*;
-use crate::views::widgets::{cta_button, split_or_wrap_row};
+use crate::views::widgets::{
+    cta_button, split_or_wrap_row, REPORT_ON_GITHUB_LABEL, REPORT_UNSUPPORTED_CPU_LABEL,
+};
 use eframe::egui::{self, RichText, Stroke, Ui};
 use zensmu_core::driver::DriverInstallMethod;
+use zensmu_core::error::BOARD_BIOS_CLAMPED_TITLE;
 
 /// Warning / actionable banners shown above the main content area.
 pub fn render_banners(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
@@ -143,9 +146,9 @@ pub fn render_banners(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
                             retry_probe = true;
                         }
                         let cta_label = if is_unsupported_or_mismatch {
-                            "Report on GitHub"
+                            REPORT_ON_GITHUB_LABEL
                         } else {
-                            "Report Unsupported CPU on GitHub"
+                            REPORT_UNSUPPORTED_CPU_LABEL
                         };
                         if ui
                             .add(cta_button(cta_label, CTA_EMERALD))
@@ -191,11 +194,9 @@ pub fn render_banners(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
                     "clamp_warning_banner_header",
                     |ui| {
                         ui.label(
-                            RichText::new(
-                                "Board/BIOS firmware clamped limit — check BIOS PBO Limits",
-                            )
-                            .strong()
-                            .color(ACCENT_AMBER),
+                            RichText::new(BOARD_BIOS_CLAMPED_TITLE)
+                                .strong()
+                                .color(ACCENT_AMBER),
                         );
                     },
                     |ui| {

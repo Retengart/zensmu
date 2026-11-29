@@ -1,7 +1,10 @@
 //! Unprivileged per-core Curve Optimizer stability tester (Core-Cycler) card.
 
 use super::theme::*;
-use super::widgets::{card_frame, cta_button, grid_header_row, split_or_wrap_row, tinted_pill};
+use super::widgets::{
+    card_frame, cta_button, grid_header_row, split_or_wrap_row, tinted_pill,
+    UNPRIVILEGED_NO_PKEXEC_LABEL,
+};
 use crate::app::ZensmuApp;
 use eframe::egui::{self, RichText, Ui};
 use zensmu_core::bench::{BenchWorkload, CoreBenchStatus};
@@ -40,7 +43,7 @@ pub(super) fn render_core_cycler_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &eg
                 } else {
                     tinted_pill(
                         ui,
-                        "Unprivileged · no pkexec",
+                        UNPRIVILEGED_NO_PKEXEC_LABEL,
                         ACCENT_EMERALD,
                         PILL_ALPHA_EMERALD,
                     );

@@ -19,6 +19,8 @@ use zensmu_core::ops::pbo::{
     TCTL_SOFT_MAX_C, TDC_MAX_A, TDC_MIN_A, TDC_SOFT_MAX_A,
 };
 
+const BOARD_CAP_DISCLAIMER: &str = "Motherboard BIOS/VRM firmware may cap PPT/TDC/EDC unless BIOS PBO Limits are set to Manual/Motherboard.";
+
 /// Tab 4: PBO Power/Thermal Limits, Scalar, Fmax Boost Limit, and Fused Factory Limits.
 pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
     render_tab_header(
@@ -80,10 +82,8 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
 
         ui.add_space(6.0);
         let board_notice = match &board_summary {
-            Some(summary) => format!(
-                "Board: {summary} — Motherboard BIOS/VRM firmware may cap PPT/TDC/EDC unless BIOS PBO Limits are set to Manual/Motherboard."
-            ),
-            None => "Motherboard BIOS/VRM firmware may cap PPT/TDC/EDC unless BIOS PBO Limits are set to Manual/Motherboard.".into(),
+            Some(summary) => format!("Board: {summary} — {BOARD_CAP_DISCLAIMER}"),
+            None => BOARD_CAP_DISCLAIMER.into(),
         };
         ui.label(RichText::new(board_notice).small().color(TEXT_MUTED));
         if let Some(ref learned) = learned_caps_summary {

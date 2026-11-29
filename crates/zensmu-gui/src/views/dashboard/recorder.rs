@@ -3,12 +3,11 @@
 use crate::app::{Tab, ToastLevel, ZensmuApp};
 use crate::views::theme::*;
 use crate::views::widgets::{
-    card_frame, cta_button, format_duration_mmss, format_record_format_label,
-    format_record_format_short, handle_open_recordings_folder, muted_pill, split_or_wrap_row,
-    tinted_pill,
+    card_frame, cta_button, format_duration_mmss, format_recording_pill,
+    handle_open_recordings_folder, muted_pill, render_record_format_combo, split_or_wrap_row,
+    tinted_pill, START_RECORDING_LABEL,
 };
 use eframe::egui::{self, RichText, Ui};
-use zensmu_core::recorder::RecordFormat;
 
 pub(super) fn render_dashboard_recorder_strip(app: &mut ZensmuApp, ui: &mut Ui) {
     let has_hw = app.hw.is_some();
@@ -41,10 +40,7 @@ pub(super) fn render_dashboard_recorder_strip(app: &mut ZensmuApp, ui: &mut Ui) 
                 if is_recording {
                     tinted_pill(
                         ui,
-                        &format!(
-                            "REC · {elapsed} · {live_samples} samples · {}",
-                            format_record_format_short(current_format)
-                        ),
+                        &format_recording_pill(&elapsed, live_samples, current_format),
                         ACCENT_CRIMSON,
                         PILL_ALPHA_CRIMSON,
                     );
@@ -64,20 +60,13 @@ pub(super) fn render_dashboard_recorder_strip(app: &mut ZensmuApp, ui: &mut Ui) 
                 }
             },
             |ui| {
-                ui.add_enabled_ui(!is_recording, |ui| {
-                    egui::ComboBox::from_id_salt("dashboard_recorder_format_combo")
-                        .width(126.0)
-                        .selected_text(format_record_format_label(app.recorder.format))
-                        .show_ui(ui, |ui| {
-                            for fmt in [RecordFormat::Csv, RecordFormat::Jsonl, RecordFormat::Pts] {
-                                ui.selectable_value(
-                                    &mut app.recorder.format,
-                                    fmt,
-                                    format_record_format_label(fmt),
-                                );
-                            }
-                        });
-                });
+                render_record_format_combo(
+                    ui,
+                    "dashboard_recorder_format_combo",
+                    126.0,
+                    !is_recording,
+                    &mut app.recorder.format,
+                );
 
                 if is_recording {
                     if ui
@@ -88,7 +77,7 @@ pub(super) fn render_dashboard_recorder_strip(app: &mut ZensmuApp, ui: &mut Ui) 
                         toggle_clicked = true;
                     }
                 } else if ui
-                    .add_enabled(has_hw, cta_button("● Start Recording", CTA_EMERALD))
+                    .add_enabled(has_hw, cta_button(START_RECORDING_LABEL, CTA_EMERALD))
                     .on_hover_text("Start recording live PM table telemetry without root")
                     .clicked()
                 {

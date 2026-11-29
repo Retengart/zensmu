@@ -6,6 +6,15 @@ use eframe::egui::{self, Color32, RichText, Stroke, Ui};
 use std::collections::BTreeMap;
 use zensmu_core::recorder::RecordFormat;
 
+pub(in crate::views) const REPORT_GITHUB_TOOLTIP: &str =
+    "Collect privacy-safe hardware diagnostics & open a GitHub issue";
+pub(in crate::views) const REPORT_ON_GITHUB_LABEL: &str = "Report on GitHub";
+pub(in crate::views) const REPORT_UNSUPPORTED_CPU_LABEL: &str = "Report Unsupported CPU on GitHub";
+pub(in crate::views) const RECORDER_NO_HW_TOOLTIP: &str =
+    "Detect ryzen_smu hardware to start live telemetry recording";
+pub(in crate::views) const START_RECORDING_LABEL: &str = "● Start Recording";
+pub(in crate::views) const UNPRIVILEGED_NO_PKEXEC_LABEL: &str = "Unprivileged · no pkexec";
+
 /// Primary or destructive solid CTA button with guaranteed WCAG AA (`>= 5.4:1`) white label.
 pub(in crate::views) fn cta_button(
     label: impl Into<String>,
@@ -232,6 +241,10 @@ pub(in crate::views) fn capability_disabled_hint(readable: bool) -> &'static str
     }
 }
 
+pub(in crate::views) fn soft_max_note(soft_max: u32, unit: &str) -> String {
+    format!("Soft max ≤ {soft_max} {unit}")
+}
+
 pub(in crate::views) fn fused_soft_note(
     fused: Option<u32>,
     fused_prefix: &str,
@@ -240,7 +253,7 @@ pub(in crate::views) fn fused_soft_note(
 ) -> String {
     fused
         .map(|v| format!("{fused_prefix}: {v} {unit} · soft ≤ {soft_max} {unit}"))
-        .unwrap_or_else(|| format!("Soft max ≤ {soft_max} {unit}"))
+        .unwrap_or_else(|| soft_max_note(soft_max, unit))
 }
 
 pub(in crate::views) fn grid_header_row(ui: &mut Ui, headers: &[&str]) {
@@ -419,6 +432,52 @@ pub(in crate::views) fn flag_pill(ui: &mut Ui, label: &str, val: Option<bool>) {
     }
 }
 
+pub(in crate::views) fn render_record_format_combo(
+    ui: &mut Ui,
+    id_salt: &str,
+    width: f32,
+    enabled: bool,
+    format: &mut RecordFormat,
+) {
+    ui.add_enabled_ui(enabled, |ui| {
+        egui::ComboBox::from_id_salt(id_salt)
+            .width(width)
+            .selected_text(format_record_format_label(*format))
+            .show_ui(ui, |ui| {
+                for fmt in [RecordFormat::Csv, RecordFormat::Jsonl, RecordFormat::Pts] {
+                    ui.selectable_value(format, fmt, format_record_format_label(fmt));
+                }
+            });
+    });
+}
+
+pub(in crate::views) fn format_recording_pill(
+    elapsed: &str,
+    live_samples: u64,
+    fmt: RecordFormat,
+) -> String {
+    format!(
+        "REC · {elapsed} · {live_samples} samples · {}",
+        format_record_format_short(fmt)
+    )
+}
+
+pub(in crate::views) fn user_service_toggle_tooltip(
+    service_name: &str,
+    installed: bool,
+    enabled: bool,
+) -> String {
+    if !installed {
+        format!(
+            "{service_name} is not installed in /usr/lib/systemd/user/ or ~/.config/systemd/user/"
+        )
+    } else if enabled {
+        format!("Run `systemctl --user disable --now {service_name}` (unprivileged)")
+    } else {
+        format!("Run `systemctl --user enable --now {service_name}` (unprivileged)")
+    }
+}
+
 pub(in crate::views) fn render_no_hardware_placeholder(app: &mut ZensmuApp, ui: &mut Ui) {
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -430,7 +489,7 @@ pub(in crate::views) fn render_no_hardware_placeholder(app: &mut ZensmuApp, ui: 
         ui.label("Load the driver (`sudo modprobe ryzen_smu`) and click 'Retry Hardware Probe' in the banner above.");
         ui.add_space(8.0);
         if ui
-            .add(cta_button("Report Unsupported CPU on GitHub", CTA_EMERALD))
+            .add(cta_button(REPORT_UNSUPPORTED_CPU_LABEL, CTA_EMERALD))
             .on_hover_text(
                 "Collect privacy-safe CPU & PM table diagnostics to request hardware support",
             )
