@@ -269,6 +269,11 @@ fn run_core_cycler_one_second_mock_transport() {
     assert!(!report.cancelled);
     assert_eq!(report.results.len(), 1);
     assert!(!progress_events.is_empty());
+    assert!(
+        progress_events[0].elapsed_secs >= 0.05,
+        "expected initial progress sample to wait for worker pin + warmup, got {:.3}s",
+        progress_events[0].elapsed_secs
+    );
 
     let r = &report.results[0];
     assert_eq!(r.pass, 1);

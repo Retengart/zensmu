@@ -21,6 +21,13 @@ use std::time::{Duration, Instant};
 /// Responsive sleep slice for coordinator polling (milliseconds).
 const POLL_SLICE_MS: u64 = 25;
 
+/// Poll interval while waiting for a newly spawned worker thread to pin to its target CPU.
+const WORKER_READY_POLL_MS: u64 = 5;
+
+/// Brief spinup delay after the worker is pinned before taking the first telemetry sample
+/// so `amd-pstate` can ramp out of C6 idle before progress output is emitted.
+const INITIAL_SAMPLE_WARMUP_MS: u64 = 75;
+
 enum WorkerOutcome {
     Completed,
     PinError(Error),
@@ -82,11 +89,13 @@ where
 
             let core_stop = Arc::new(AtomicBool::new(false));
             let iterations = Arc::new(AtomicU64::new(0));
+            let worker_ready = Arc::new(AtomicBool::new(false));
             let worker_done = Arc::new(AtomicBool::new(false));
 
             let w_core_stop = Arc::clone(&core_stop);
             let w_global_stop = Arc::clone(stop_flag);
             let w_iterations = Arc::clone(&iterations);
+            let w_ready = Arc::clone(&worker_ready);
             let w_done = Arc::clone(&worker_done);
             let workload = config.workload;
 
@@ -104,6 +113,8 @@ where
                         }
                         BenchWorkload::Integer | BenchWorkload::FloatingPoint => Vec::new(),
                     };
+
+                    w_ready.store(true, Ordering::Release);
 
                     let mut batch_idx = 0u64;
                     while !w_core_stop.load(Ordering::Relaxed)
@@ -130,73 +141,100 @@ where
                     source,
                 })?;
 
+            let ready_poll = Duration::from_millis(WORKER_READY_POLL_MS);
+            while !worker_ready.load(Ordering::Acquire)
+                && !worker_done.load(Ordering::Acquire)
+                && !stop_flag.load(Ordering::Relaxed)
+            {
+                thread::sleep(ready_poll);
+            }
+
             let core_start = Instant::now();
+            let initial_warmup = Duration::from_millis(INITIAL_SAMPLE_WARMUP_MS)
+                .min(sample_interval)
+                .min(target_duration);
+            while core_start.elapsed() < initial_warmup
+                && !worker_done.load(Ordering::Acquire)
+                && !stop_flag.load(Ordering::Relaxed)
+            {
+                let left = initial_warmup.saturating_sub(core_start.elapsed());
+                if left.is_zero() {
+                    break;
+                }
+                thread::sleep(left.min(poll_slice));
+            }
+
             let mut peak_freq_mhz: Option<f32> = None;
             let mut peak_temp_c: Option<f32> = None;
             let mut peak_power_w: Option<f32> = None;
             let mut min_voltage_v: Option<f32> = None;
             let mut max_voltage_v: Option<f32> = None;
 
-            loop {
-                let latest_freq_mhz = read_cpu_freq_mhz(logical_cpu);
-                if let Some(mhz) = latest_freq_mhz {
-                    update_max(&mut peak_freq_mhz, mhz);
-                }
-
-                let mut latest_temp_c = None;
-                if let Ok(snap) = pm_table::read_telemetry(transport, hw) {
-                    if let Some(tctl) = snap.tctl_value_c {
-                        latest_temp_c = Some(tctl);
-                        update_max(&mut peak_temp_c, tctl);
+            if !worker_done.load(Ordering::Acquire) {
+                loop {
+                    let latest_freq_mhz = read_cpu_freq_mhz(logical_cpu);
+                    if let Some(mhz) = latest_freq_mhz {
+                        update_max(&mut peak_freq_mhz, mhz);
                     }
-                    if let Some(pwr) = snap.ppt_value_w.or(snap.stapm_value_w) {
-                        update_max(&mut peak_power_w, pwr);
+
+                    let mut latest_temp_c = None;
+                    if let Ok(snap) = pm_table::read_telemetry(transport, hw) {
+                        if let Some(tctl) = snap.tctl_value_c {
+                            latest_temp_c = Some(tctl);
+                            update_max(&mut peak_temp_c, tctl);
+                        }
+                        if let Some(pwr) = snap.ppt_value_w.or(snap.stapm_value_w) {
+                            update_max(&mut peak_power_w, pwr);
+                        }
                     }
-                }
 
-                if let Some(volts) = vcore_path.as_deref().and_then(read_hwmon_voltage_v) {
-                    update_min(&mut min_voltage_v, volts);
-                    update_max(&mut max_voltage_v, volts);
-                }
+                    if let Some(volts) = vcore_path.as_deref().and_then(read_hwmon_voltage_v) {
+                        update_min(&mut min_voltage_v, volts);
+                        update_max(&mut max_voltage_v, volts);
+                    }
 
-                let elapsed = core_start.elapsed();
-                on_progress(&BenchProgress {
-                    pass,
-                    total_passes: config.passes,
-                    core_index,
-                    core_pos,
-                    total_cores,
-                    elapsed_secs: elapsed.as_secs_f64(),
-                    target_secs: config.duration_per_core_secs,
-                    latest_freq_mhz,
-                    latest_temp_c,
-                });
+                    let elapsed = core_start.elapsed();
+                    on_progress(&BenchProgress {
+                        pass,
+                        total_passes: config.passes,
+                        core_index,
+                        core_pos,
+                        total_cores,
+                        elapsed_secs: elapsed.as_secs_f64(),
+                        target_secs: config.duration_per_core_secs,
+                        latest_freq_mhz,
+                        latest_temp_c,
+                    });
 
-                if stop_flag.load(Ordering::Relaxed) {
-                    cancelled = true;
-                    break;
-                }
-                if worker_done.load(Ordering::Acquire) {
-                    break;
-                }
-                if elapsed >= target_duration {
-                    break;
-                }
-
-                let remaining_target = target_duration.saturating_sub(elapsed);
-                let sleep_budget = remaining_target.min(sample_interval);
-                let sleep_start = Instant::now();
-
-                while sleep_start.elapsed() < sleep_budget {
-                    if stop_flag.load(Ordering::Relaxed) || worker_done.load(Ordering::Acquire) {
+                    if stop_flag.load(Ordering::Relaxed) {
+                        cancelled = true;
                         break;
                     }
-                    let left = sleep_budget.saturating_sub(sleep_start.elapsed());
-                    if left.is_zero() {
+                    if worker_done.load(Ordering::Acquire) {
                         break;
                     }
-                    thread::sleep(left.min(poll_slice));
+                    if elapsed >= target_duration {
+                        break;
+                    }
+
+                    let remaining_target = target_duration.saturating_sub(elapsed);
+                    let sleep_budget = remaining_target.min(sample_interval);
+                    let sleep_start = Instant::now();
+
+                    while sleep_start.elapsed() < sleep_budget {
+                        if stop_flag.load(Ordering::Relaxed) || worker_done.load(Ordering::Acquire)
+                        {
+                            break;
+                        }
+                        let left = sleep_budget.saturating_sub(sleep_start.elapsed());
+                        if left.is_zero() {
+                            break;
+                        }
+                        thread::sleep(left.min(poll_slice));
+                    }
                 }
+            } else if stop_flag.load(Ordering::Relaxed) {
+                cancelled = true;
             }
 
             core_stop.store(true, Ordering::Release);
