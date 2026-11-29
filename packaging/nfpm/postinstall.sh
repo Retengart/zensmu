@@ -71,7 +71,20 @@ if ! command -v dkms >/dev/null 2>&1; then
     exit 0
 fi
 
+if [ ! -f "${MODLOAD_CONF}" ]; then
+    mkdir -p /etc/modules-load.d
+    printf '# Managed by zensmu\nryzen_smu\n' > "${MODLOAD_CONF}"
+fi
+
 TARGET_DIR="/usr/src/ryzen_smu-${SMU_VER}"
+if [ -f "${TARGET_DIR}/.zensmu-managed" ] && \
+    dkms status -m ryzen_smu -v "${SMU_VER}" -k "$(uname -r)" 2>/dev/null | grep -q "installed"; then
+    if [ ! -d /sys/kernel/ryzen_smu_drv ] && command -v modprobe >/dev/null 2>&1; then
+        modprobe ryzen_smu >/dev/null 2>&1 || true
+    fi
+    exit 0
+fi
+
 mkdir -p "${TARGET_DIR}"
 for f in drv.c smu.c smu.h Makefile LICENSE dkms.conf VERSION; do
     if [ -f "${BUNDLED_DIR}/${f}" ]; then
@@ -79,11 +92,6 @@ for f in drv.c smu.c smu.h Makefile LICENSE dkms.conf VERSION; do
     fi
 done
 printf '%s\n' "${SMU_VER}" > "${TARGET_DIR}/.zensmu-managed"
-
-if [ ! -f "${MODLOAD_CONF}" ]; then
-    mkdir -p /etc/modules-load.d
-    printf '# Managed by zensmu\nryzen_smu\n' > "${MODLOAD_CONF}"
-fi
 
 dkms status -m ryzen_smu -v "${SMU_VER}" 2>/dev/null | grep -q "ryzen_smu" || \
     dkms add -m ryzen_smu -v "${SMU_VER}" >/dev/null 2>&1 || true

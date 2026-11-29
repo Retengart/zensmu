@@ -45,12 +45,14 @@ cat > build/ryzen_smu_src/postinstall.sh <<EOF
 set -eu
 VER="${SMU_VER}"
 if command -v dkms >/dev/null 2>&1; then
-  dkms status -m ryzen_smu -v "\${VER}" 2>/dev/null | grep -q "ryzen_smu" || \
-    dkms add -m ryzen_smu -v "\${VER}" || true
-  dkms build -m ryzen_smu -v "\${VER}" || true
-  dkms install -m ryzen_smu -v "\${VER}" --force || true
+  if ! dkms status -m ryzen_smu -v "\${VER}" -k "\$(uname -r)" 2>/dev/null | grep -q "installed"; then
+    dkms status -m ryzen_smu -v "\${VER}" 2>/dev/null | grep -q "ryzen_smu" || \
+      dkms add -m ryzen_smu -v "\${VER}" || true
+    dkms build -m ryzen_smu -v "\${VER}" || true
+    dkms install -m ryzen_smu -v "\${VER}" --force || true
+  fi
 fi
-if command -v modprobe >/dev/null 2>&1; then
+if [ ! -d /sys/kernel/ryzen_smu_drv ] && command -v modprobe >/dev/null 2>&1; then
   modprobe ryzen_smu >/dev/null 2>&1 || true
 fi
 EOF
