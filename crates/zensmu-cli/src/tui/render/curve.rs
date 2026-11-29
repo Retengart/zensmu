@@ -8,7 +8,7 @@ use super::super::format::{
 };
 use super::super::palette;
 use super::super::types::MailboxState;
-use super::kv_row;
+use super::{format_margin_bounds, kv_row};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -62,7 +62,7 @@ pub(super) fn draw_unprivileged_tab3(
     let bounds_str = hw
         .capabilities
         .co_bounds
-        .map(|b| format!("{}..={} (soft >= {})", b.min, b.max, b.soft_min))
+        .map(|b| format_margin_bounds(b.min, b.max, b.soft_min, false))
         .unwrap_or_else(|| "unsupported".to_string());
     let shaper_cap = if hw.capabilities.get_curve_shaper.is_some() {
         "supported (Zen 5 5x3 matrix)"

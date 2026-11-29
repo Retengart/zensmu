@@ -108,16 +108,8 @@ pub(super) fn capture_and_store_snapshots(
     Ok(Some(snap))
 }
 
-pub(super) fn confirm_before_write(cli: &Cli, planned: &[PlannedOp], action: &str) -> Result<bool> {
-    if cli.yes || cli.json || !io::stdin().is_terminal() {
-        return Ok(true);
-    }
-
-    print_planned_ops(
-        planned,
-        &format!("Planned SMU operations for '{action}' ({}):", planned.len()),
-    );
-    eprint!("Apply these SMU changes? [y/N]: ");
+pub(super) fn prompt_yes_no(prompt: &str, abort_message: &str) -> Result<bool> {
+    eprint!("{prompt}");
     let _ = io::stderr().flush();
 
     let mut line = String::new();
@@ -131,9 +123,24 @@ pub(super) fn confirm_before_write(cli: &Cli, planned: &[PlannedOp], action: &st
     if trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes") {
         Ok(true)
     } else {
-        eprintln!("Aborted; no SMU registers were modified.");
+        eprintln!("{abort_message}");
         Ok(false)
     }
+}
+
+pub(super) fn confirm_before_write(cli: &Cli, planned: &[PlannedOp], action: &str) -> Result<bool> {
+    if cli.yes || cli.json || !io::stdin().is_terminal() {
+        return Ok(true);
+    }
+
+    print_planned_ops(
+        planned,
+        &format!("Planned SMU operations for '{action}' ({}):", planned.len()),
+    );
+    prompt_yes_no(
+        "Apply these SMU changes? [y/N]: ",
+        "Aborted; no SMU registers were modified.",
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

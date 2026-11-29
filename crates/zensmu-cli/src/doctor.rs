@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use zensmu_core::driver::{detect_secure_boot, SecureBootStatus};
-use zensmu_core::error::Error;
+use zensmu_core::error::{Error, REPORT_PM_TABLE_HINT};
 use zensmu_core::hw::identity::{
     detect_hardware, driver_has_false_ok_bug, read_host_cpuid, verify_codename_against_cpuid,
     HardwareContext,
@@ -18,15 +18,15 @@ use zensmu_core::safety::guard::BootLoopGuard;
 use zensmu_core::transport::{DriverSysfsInfo, SmuTransport};
 use zensmu_core::types::{Codename, Mailbox};
 
+const RUV_GUI_CONFLICT_NOTE: &str = "ruv-gui writes to ryzen_smu sysfs without zensmu's flock transaction lock; do not run concurrently with zensmu";
+const DRIVER_CHECK_NAME: &str = "ryzen_smu kernel module";
+const SKIP_NO_VERIFIED_HW: &str = "skipped: verified hardware context unavailable";
+const RSMU_TEST_MSG_NAME: &str = "RSMU mailbox TestMessage (0x01)";
+const MP1_TEST_MSG_NAME: &str = "MP1 mailbox TestMessage (0x01)";
+
 const CONFLICTING_TOOLS: &[(&str, &str)] = &[
-    (
-        "/usr/bin/ruv-gui",
-        "ruv-gui writes to ryzen_smu sysfs without zensmu's flock transaction lock; do not run concurrently with zensmu",
-    ),
-    (
-        "/usr/local/bin/ruv-gui",
-        "ruv-gui writes to ryzen_smu sysfs without zensmu's flock transaction lock; do not run concurrently with zensmu",
-    ),
+    ("/usr/bin/ruv-gui", RUV_GUI_CONFLICT_NOTE),
+    ("/usr/local/bin/ruv-gui", RUV_GUI_CONFLICT_NOTE),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -183,7 +183,7 @@ fn check_driver_loaded(
         Ok(info) => {
             let check = DoctorCheck::pass(
                 "driver_loaded",
-                "ryzen_smu kernel module",
+                DRIVER_CHECK_NAME,
                 format!(
                     "loaded at {} (drv {}, SMU {}, mp1_if={})",
                     sysfs_path.display(),
@@ -199,7 +199,7 @@ fn check_driver_loaded(
             (
                 DoctorCheck::fail(
                     "driver_loaded",
-                    "ryzen_smu kernel module",
+                    DRIVER_CHECK_NAME,
                     format!("sysfs directory not found at {path}"),
                     Some(hint.as_str()),
                 ),
@@ -209,7 +209,7 @@ fn check_driver_loaded(
         Err(err) => (
             DoctorCheck::fail(
                 "driver_loaded",
-                "ryzen_smu kernel module",
+                DRIVER_CHECK_NAME,
                 format!("failed to read ryzen_smu metadata: {err}"),
                 Some("Verify ryzen_smu is properly installed and check dmesg for errors"),
             ),
@@ -227,11 +227,7 @@ fn check_secure_boot_with(status: &SecureBootStatus, driver_loaded: bool) -> Doc
     const ID: &str = "secure_boot";
     const NAME: &str = "Secure Boot / kernel lockdown";
 
-    let sb_label = match status.secure_boot_enabled {
-        Some(true) => "enabled",
-        Some(false) => "disabled",
-        None => "unknown",
-    };
+    let sb_label = status.state_label();
     let lockdown_label = status.lockdown_mode.as_deref().unwrap_or("none");
 
     if status.blocks_unsigned_modules {
@@ -421,12 +417,7 @@ fn check_pm_table(transport: &dyn SmuTransport, hw_opt: Option<&HardwareContext>
     const NAME: &str = "PM table telemetry layout";
 
     let Some(hw) = hw_opt else {
-        return DoctorCheck::skip(
-            ID,
-            NAME,
-            "skipped: verified hardware context unavailable",
-            None,
-        );
+        return DoctorCheck::skip(ID, NAME, SKIP_NO_VERIFIED_HW, None);
     };
 
     if !hw.driver.has_pm_table {
@@ -474,7 +465,7 @@ fn check_pm_table(transport: &dyn SmuTransport, hw_opt: Option<&HardwareContext>
             format!(
                 "PM table version 0x{version:08X} (size 0x{size:X}) is not in zensmu's verified allowlist for {codename}"
             ),
-            Some("Help add support for this PM table layout: run `zensmu report --raw-pm-table --open`"),
+            Some(REPORT_PM_TABLE_HINT),
         ),
         Err(err) => DoctorCheck::fail(
             ID,
@@ -559,7 +550,7 @@ fn check_mailbox_health_all(
         checks.push(DoctorCheck::skip(
             "mailbox_health",
             "SMU mailbox TestMessage (0x01)",
-            "skipped: verified hardware context unavailable",
+            SKIP_NO_VERIFIED_HW,
             None,
         ));
         return;
@@ -567,8 +558,8 @@ fn check_mailbox_health_all(
 
     if !is_root {
         for (id, name) in [
-            ("mailbox_rsmu", "RSMU mailbox TestMessage (0x01)"),
-            ("mailbox_mp1", "MP1 mailbox TestMessage (0x01)"),
+            ("mailbox_rsmu", RSMU_TEST_MSG_NAME),
+            ("mailbox_mp1", MP1_TEST_MSG_NAME),
         ] {
             checks.push(DoctorCheck::skip(
                 id,
@@ -586,7 +577,7 @@ fn check_mailbox_health_all(
         Mailbox::Rsmu,
         hw.driver.has_rsmu && hw.capabilities.test_message_rsmu.is_some(),
         "mailbox_rsmu",
-        "RSMU mailbox TestMessage (0x01)",
+        RSMU_TEST_MSG_NAME,
         "RSMU mailbox not exposed on this platform",
         "Check BIOS SMU/PBO settings and kernel dmesg for ryzen_smu errors",
     ));
@@ -596,7 +587,7 @@ fn check_mailbox_health_all(
         Mailbox::Mp1,
         hw.capabilities.test_message_mp1.is_some(),
         "mailbox_mp1",
-        "MP1 mailbox TestMessage (0x01)",
+        MP1_TEST_MSG_NAME,
         "MP1 TestMessage not configured for this platform",
         "Check kernel dmesg for ryzen_smu MP1 timeout or rejection",
     ));

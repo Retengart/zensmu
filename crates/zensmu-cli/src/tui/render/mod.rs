@@ -6,6 +6,7 @@ mod modal;
 mod overview;
 mod tune;
 
+pub(super) use tune::format_margin_bounds;
 #[cfg(test)]
 pub(super) use tune::param_bounds_summary;
 

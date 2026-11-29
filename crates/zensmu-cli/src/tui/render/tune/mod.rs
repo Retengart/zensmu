@@ -3,6 +3,7 @@
 mod format;
 mod inspector;
 
+pub(in crate::tui) use format::format_margin_bounds;
 #[cfg(test)]
 pub(in crate::tui) use format::param_bounds_summary;
 

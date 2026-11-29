@@ -299,23 +299,10 @@ pub(super) fn confirm_github_issue_create(cli: &Cli, title: &str) -> Result<bool
     eprintln!();
     eprintln!("About to create a public GitHub issue on {GITHUB_REPO}:");
     eprintln!("  Title: {title}");
-    eprint!("Create this GitHub issue now via `gh`? [y/N]: ");
-    let _ = io::stderr().flush();
-
-    let mut line = String::new();
-    io::stdin()
-        .read_line(&mut line)
-        .map_err(|source| Error::Io {
-            path: "stdin".into(),
-            source,
-        })?;
-    let trimmed = line.trim();
-    if trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes") {
-        Ok(true)
-    } else {
-        eprintln!("Aborted; no GitHub issue was created.");
-        Ok(false)
-    }
+    super::mutation::prompt_yes_no(
+        "Create this GitHub issue now via `gh`? [y/N]: ",
+        "Aborted; no GitHub issue was created.",
+    )
 }
 
 pub(super) fn mailbox_read_outcome<T>(res: Result<T>) -> (Option<T>, Option<String>) {

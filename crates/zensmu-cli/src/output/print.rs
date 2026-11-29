@@ -2,7 +2,7 @@
 
 use super::format::{
     format_bench_report, format_cpu_list, format_driver_status, format_pbo_status,
-    format_signed_i16, format_signed_i8, format_telemetry,
+    format_signed_i16, format_signed_i8, format_telemetry, RULE_EQ_42, RULE_EQ_60,
 };
 use super::types::{
     ActivePboLimits, CoGetOutput, ExporterServiceActionOutput, InfoOutput, MutationOutput,
@@ -12,6 +12,7 @@ use super::types::{
 use crate::doctor::{CheckStatus, DoctorReport};
 use zensmu_core::bench::BenchReport;
 use zensmu_core::driver::{DriverActionOutput, DriverStatus};
+use zensmu_core::error::SmuStatus;
 use zensmu_core::metrics::ExporterServiceStatus;
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::recorder::{RecordServiceStatus, RecordStats};
@@ -20,6 +21,41 @@ use zensmu_core::safety::persist::{
     PersistStatus, DEFAULT_MODULES_LOAD_PATH, DEFAULT_RESUME_HOOK_PATH,
 };
 use zensmu_core::types::{Codename, CurveShaperState, FreqTier, PlannedOp};
+
+const BOOT_GUARD_TRIPPED_TEXT: &str =
+    "TRIPPED (auto-apply blocked; run `sudo zensmu profile clear-guard`)";
+
+fn print_action_header(action: &str, dry_run: bool, note: Option<&str>) {
+    let tag = if dry_run { "[DRY-RUN]" } else { "[OK]" };
+    println!("{tag} {action}");
+    if let Some(note) = note {
+        println!("Note                 : {note}");
+    }
+    println!();
+}
+
+fn print_user_service_fields(
+    service_name: &str,
+    installed: bool,
+    enabled: bool,
+    active: bool,
+    state: &str,
+) {
+    println!("Service              : {service_name}");
+    println!(
+        "Installed            : {}",
+        if installed { "yes" } else { "no" }
+    );
+    println!(
+        "Enabled              : {}",
+        if enabled { "yes" } else { "no" }
+    );
+    println!(
+        "Active               : {}",
+        if active { "yes" } else { "no" }
+    );
+    println!("State                : {state}");
+}
 
 pub fn print_info(info: &InfoOutput) {
     println!("CPU & Driver Information");
@@ -208,11 +244,11 @@ pub fn print_telemetry(t: &TelemetrySnapshot) {
 
 pub fn print_status(status: &StatusOutput) {
     println!("zensmu Status — {}", status.codename_name);
-    println!("============================================================");
+    println!("{RULE_EQ_60}");
     println!(
         "Boot Guard : {}",
         if status.guard_tripped {
-            "TRIPPED (auto-apply blocked; run `sudo zensmu profile clear-guard`)"
+            BOOT_GUARD_TRIPPED_TEXT
         } else {
             "clean"
         }
@@ -247,7 +283,9 @@ pub fn print_status(status: &StatusOutput) {
         print_shaper_matrix(cs, status.codename);
     } else if let Some(ref err) = status.curve_shaper_error {
         println!();
-        if err.contains("UNKNOWN_CMD (0xFE)") || err.contains("CMD_REJECTED_PREREQ (0xFD)") {
+        if err.contains(SmuStatus::UnknownCmd.label())
+            || err.contains(SmuStatus::CmdRejectedPrereq.label())
+        {
             let code = if err.contains("0xFE") { "0xFE" } else { "0xFD" };
             println!("Curve Shaper    : not exposed by BIOS / SMU firmware ({code})");
         } else {
@@ -410,7 +448,7 @@ pub fn print_persist_status(status: &PersistStatus) {
     println!(
         "Boot-Loop Guard      : {}",
         if status.boot_guard_tripped {
-            "TRIPPED (auto-apply blocked; run `sudo zensmu profile clear-guard`)"
+            BOOT_GUARD_TRIPPED_TEXT
         } else {
             "clean"
         }
@@ -418,12 +456,7 @@ pub fn print_persist_status(status: &PersistStatus) {
 }
 
 pub fn print_persist_action(out: &PersistActionOutput) {
-    let tag = if out.dry_run { "[DRY-RUN]" } else { "[OK]" };
-    println!("{tag} {}", out.action);
-    if let Some(ref note) = out.note {
-        println!("Note                 : {note}");
-    }
-    println!();
+    print_action_header(&out.action, out.dry_run, out.note.as_deref());
     print_persist_status(&out.status);
 }
 
@@ -450,30 +483,18 @@ pub fn print_driver_action(out: &DriverActionOutput) {
 pub fn print_record_service_status(status: &RecordServiceStatus) {
     println!("Telemetry Recording Service (user)");
     println!("==================================");
-    println!("Service              : {}", status.service_name);
-    println!(
-        "Installed            : {}",
-        if status.installed { "yes" } else { "no" }
+    print_user_service_fields(
+        &status.service_name,
+        status.installed,
+        status.enabled,
+        status.active,
+        &status.state,
     );
-    println!(
-        "Enabled              : {}",
-        if status.enabled { "yes" } else { "no" }
-    );
-    println!(
-        "Active               : {}",
-        if status.active { "yes" } else { "no" }
-    );
-    println!("State                : {}", status.state);
     println!("Default Output       : {}", status.default_output_path);
 }
 
 pub fn print_record_service_action(out: &RecordServiceActionOutput) {
-    let tag = if out.dry_run { "[DRY-RUN]" } else { "[OK]" };
-    println!("{tag} {}", out.action);
-    if let Some(ref note) = out.note {
-        println!("Note                 : {note}");
-    }
-    println!();
+    print_action_header(&out.action, out.dry_run, out.note.as_deref());
     print_record_service_status(&out.status);
 }
 
@@ -509,30 +530,18 @@ pub fn print_bench_report(report: &BenchReport) {
 
 pub fn print_exporter_service_status(status: &ExporterServiceStatus) {
     println!("Prometheus Metrics Exporter Service (user)");
-    println!("==========================================");
-    println!("Service              : {}", status.service_name);
-    println!(
-        "Installed            : {}",
-        if status.installed { "yes" } else { "no" }
+    println!("{RULE_EQ_42}");
+    print_user_service_fields(
+        &status.service_name,
+        status.installed,
+        status.enabled,
+        status.active,
+        &status.state,
     );
-    println!(
-        "Enabled              : {}",
-        if status.enabled { "yes" } else { "no" }
-    );
-    println!(
-        "Active               : {}",
-        if status.active { "yes" } else { "no" }
-    );
-    println!("State                : {}", status.state);
     println!("Endpoint             : {}", status.endpoint);
 }
 
 pub fn print_exporter_service_action(out: &ExporterServiceActionOutput) {
-    let tag = if out.dry_run { "[DRY-RUN]" } else { "[OK]" };
-    println!("{tag} {}", out.action);
-    if let Some(ref note) = out.note {
-        println!("Note                 : {note}");
-    }
-    println!();
+    print_action_header(&out.action, out.dry_run, out.note.as_deref());
     print_exporter_service_status(&out.status);
 }

@@ -3,9 +3,13 @@
 use super::types::PboGetOutput;
 use std::sync::OnceLock;
 use zensmu_core::bench::{BenchReport, CoreBenchStatus};
-use zensmu_core::driver::DriverStatus;
+use zensmu_core::driver::{DriverStatus, BLOCKS_UNSIGNED_MODULES_SUFFIX};
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::report::SystemBoardInfo;
+
+pub(super) const RULE_EQ_42: &str = "==========================================";
+pub(super) const RULE_EQ_60: &str = "============================================================";
+const BOARD_VRM_CAP_NOTE: &str = "BIOS PBO Limits / VRM firmware may cap PPT/TDC/EDC.";
 
 pub(super) fn format_signed(v: i32) -> String {
     if v > 0 {
@@ -77,9 +81,9 @@ pub(crate) fn format_board_vrm_note(info: &SystemBoardInfo) -> String {
     }
 
     if label.is_empty() {
-        "Board: BIOS PBO Limits / VRM firmware may cap PPT/TDC/EDC.".to_string()
+        format!("Board: {BOARD_VRM_CAP_NOTE}")
     } else {
-        format!("Board: {label} — BIOS PBO Limits / VRM firmware may cap PPT/TDC/EDC.")
+        format!("Board: {label} — {BOARD_VRM_CAP_NOTE}")
     }
 }
 
@@ -96,7 +100,7 @@ pub(super) fn format_pbo_status_with_board(out: &PboGetOutput, board: &SystemBoa
         "Precision Boost Overdrive ({})",
         out.codename.display_name()
     );
-    let _ = writeln!(s, "==========================================");
+    let _ = writeln!(s, "{RULE_EQ_42}");
 
     let _ = writeln!(s, "Active Limits (PM Table):");
     let _ = writeln!(
@@ -192,24 +196,6 @@ pub(super) fn format_pbo_status_with_board(out: &PboGetOutput, board: &SystemBoa
     s
 }
 
-/// Returns `true` when any mobile APU DPTC telemetry field is populated.
-pub(crate) fn has_apu_telemetry(t: &TelemetrySnapshot) -> bool {
-    t.stapm_value_w.is_some()
-        || t.stapm_limit_w.is_some()
-        || t.slow_value_w.is_some()
-        || t.slow_limit_w.is_some()
-        || t.apu_slow_value_w.is_some()
-        || t.apu_slow_limit_w.is_some()
-        || t.tdc_soc_value_a.is_some()
-        || t.tdc_soc_limit_a.is_some()
-        || t.edc_soc_value_a.is_some()
-        || t.edc_soc_limit_a.is_some()
-        || t.apu_skin_temp_value_c.is_some()
-        || t.apu_skin_temp_limit_c.is_some()
-        || t.dgpu_skin_temp_value_c.is_some()
-        || t.dgpu_skin_temp_limit_c.is_some()
-}
-
 pub fn format_telemetry(t: &TelemetrySnapshot) -> String {
     use std::fmt::Write as _;
 
@@ -221,13 +207,10 @@ pub fn format_telemetry(t: &TelemetrySnapshot) -> String {
         t.table_version,
         t.table_size
     );
-    let _ = writeln!(
-        out,
-        "============================================================"
-    );
+    let _ = writeln!(out, "{RULE_EQ_60}");
     let _ = writeln!(out, "Power & Thermals:");
 
-    let w = if has_apu_telemetry(t) { 9 } else { 5 };
+    let w = if t.has_apu_telemetry() { 9 } else { 5 };
     let power_thermal_rows = [
         ("STAPM", t.stapm_value_w, t.stapm_limit_w, "W", false),
         ("PPT", t.ppt_value_w, t.ppt_limit_w, "W", true),
@@ -353,17 +336,13 @@ pub fn format_driver_status(status: &DriverStatus) -> String {
         }
     );
     let sb = &status.secure_boot;
-    let sb_state = match sb.secure_boot_enabled {
-        Some(true) => "enabled",
-        Some(false) => "disabled",
-        None => "unknown",
-    };
+    let sb_state = sb.state_label();
     let lockdown = sb.lockdown_mode.as_deref().unwrap_or("none");
     let sb_note = if sb.blocks_unsigned_modules {
         if status.loaded {
             " (blocks unsigned modules; ryzen_smu loaded)"
         } else {
-            " (blocks unsigned modules)"
+            BLOCKS_UNSIGNED_MODULES_SUFFIX
         }
     } else {
         ""

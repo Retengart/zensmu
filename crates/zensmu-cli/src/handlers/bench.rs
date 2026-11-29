@@ -40,29 +40,7 @@ pub(super) fn parse_core_selection(spec: &str, max_cores: usize) -> Result<Vec<u
             )));
         }
 
-        let range_parts = if let Some((a, b)) = item.split_once("..=") {
-            Some((a, b))
-        } else if let Some((a, b)) = item.split_once("..") {
-            Some((a, b))
-        } else {
-            item.split_once('-')
-        };
-
-        if let Some((start_s, end_s)) = range_parts {
-            let start = parse_core_selection_index(start_s, max_cores)?;
-            let end = parse_core_selection_index(end_s, max_cores)?;
-            if start > end {
-                return Err(Error::InvalidInput(format!(
-                    "invalid core range '{item}': start {start} > end {end}"
-                )));
-            }
-            for idx in start..=end {
-                if !cores.contains(&idx) {
-                    cores.push(idx);
-                }
-            }
-        } else {
-            let idx = parse_core_selection_index(item, max_cores)?;
+        for idx in bounds::expand_core_target(item, max_cores)? {
             if !cores.contains(&idx) {
                 cores.push(idx);
             }
@@ -76,26 +54,6 @@ pub(super) fn parse_core_selection(spec: &str, max_cores: usize) -> Result<Vec<u
     }
 
     Ok(cores)
-}
-
-pub(super) fn parse_core_selection_index(s: &str, max_cores: usize) -> Result<u32> {
-    let trimmed = s.trim();
-    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Error::InvalidInput(format!(
-            "invalid core index '{s}': expected non-negative integer"
-        )));
-    }
-    let idx: u32 = trimmed
-        .parse()
-        .map_err(|_| Error::InvalidInput(format!("invalid core index '{s}': numeric overflow")))?;
-    if (idx as usize) >= max_cores {
-        return Err(Error::OutOfBounds {
-            field: "core_index".into(),
-            value: idx.to_string(),
-            bounds: format!("0..{max_cores}"),
-        });
-    }
-    Ok(idx)
 }
 
 pub(super) fn cmd_test(

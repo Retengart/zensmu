@@ -100,6 +100,23 @@ pub(super) fn format_live_param_display(app: &App, param: TuneParam) -> String {
         .unwrap_or_else(|| "—".to_string())
 }
 
+fn format_limit_range(min: u32, max: u32, soft: u32, unit: &str) -> String {
+    format!("{min}..={max} {unit} (soft <= {soft} {unit})")
+}
+
+pub(in crate::tui) fn format_margin_bounds(
+    min: i32,
+    max: i32,
+    soft_min: i32,
+    plus_max: bool,
+) -> String {
+    if plus_max {
+        format!("{min}..=+{max} (soft >= {soft_min})")
+    } else {
+        format!("{min}..={max} (soft >= {soft_min})")
+    }
+}
+
 pub(super) fn param_base_bounds_summary(
     app: &App,
     param: TuneParam,
@@ -109,47 +126,33 @@ pub(super) fn param_base_bounds_summary(
         TuneParam::CoAll | TuneParam::CoCore(_) => hw
             .capabilities
             .co_bounds
-            .map(|b| format!("{}..={} (soft >= {})", b.min, b.max, b.soft_min))
+            .map(|b| format_margin_bounds(b.min, b.max, b.soft_min, false))
             .unwrap_or_else(|| "—".to_string()),
-        TuneParam::CoIgpu => format!(
-            "{}..={} (soft >= {})",
+        TuneParam::CoIgpu => format_margin_bounds(
             co::IGPU_CO_MIN,
             co::IGPU_CO_MAX,
-            co::IGPU_CO_SOFT_MIN
+            co::IGPU_CO_SOFT_MIN,
+            false,
         ),
-        TuneParam::Shaper { .. } => format!(
-            "{}..=+{} (soft >= {})",
-            shaper::SHAPER_MIN,
-            shaper::SHAPER_MAX,
-            shaper::SHAPER_SOFT_MIN
+        TuneParam::Shaper { .. } => format_margin_bounds(
+            i32::from(shaper::SHAPER_MIN),
+            i32::from(shaper::SHAPER_MAX),
+            i32::from(shaper::SHAPER_SOFT_MIN),
+            true,
         ),
-        TuneParam::PboPpt => format!(
-            "{}..={} W (soft <= {} W)",
-            pbo::PPT_MIN_W,
-            pbo::PPT_MAX_W,
-            pbo::PPT_SOFT_MAX_W
-        ),
-        TuneParam::PboTdc => format!(
-            "{}..={} A (soft <= {} A)",
-            pbo::TDC_MIN_A,
-            pbo::TDC_MAX_A,
-            pbo::TDC_SOFT_MAX_A
-        ),
-        TuneParam::PboEdc => format!(
-            "{}..={} A (soft <= {} A)",
-            pbo::EDC_MIN_A,
-            pbo::EDC_MAX_A,
-            pbo::EDC_SOFT_MAX_A
-        ),
+        TuneParam::PboPpt => {
+            format_limit_range(pbo::PPT_MIN_W, pbo::PPT_MAX_W, pbo::PPT_SOFT_MAX_W, "W")
+        }
+        TuneParam::PboTdc => {
+            format_limit_range(pbo::TDC_MIN_A, pbo::TDC_MAX_A, pbo::TDC_SOFT_MAX_A, "A")
+        }
+        TuneParam::PboEdc => {
+            format_limit_range(pbo::EDC_MIN_A, pbo::EDC_MAX_A, pbo::EDC_SOFT_MAX_A, "A")
+        }
         TuneParam::PboTctl => {
             let tctl_max = pbo::tctl_max_c_for(hw.codename);
             if hw.codename.is_apu() {
-                format!(
-                    "{}..={} °C (soft <= {} °C)",
-                    pbo::TCTL_MIN_C,
-                    tctl_max,
-                    pbo::TCTL_SOFT_MAX_C
-                )
+                format_limit_range(pbo::TCTL_MIN_C, tctl_max, pbo::TCTL_SOFT_MAX_C, "°C")
             } else {
                 format!("{}..={} °C (hard ceiling)", pbo::TCTL_MIN_C, tctl_max)
             }
@@ -172,38 +175,38 @@ pub(super) fn param_base_bounds_summary(
                 format!("{}..={} MHz", pbo::FMAX_MIN_MHZ, pbo::FMAX_MAX_MHZ)
             }
         }
-        TuneParam::ApuStapm | TuneParam::ApuSlow | TuneParam::ApuApuSlow => format!(
-            "{}..={} W (soft <= {} W)",
+        TuneParam::ApuStapm | TuneParam::ApuSlow | TuneParam::ApuApuSlow => format_limit_range(
             apu::APU_POWER_MIN_W,
             apu::APU_POWER_MAX_W,
-            apu::APU_POWER_SOFT_MAX_W
+            apu::APU_POWER_SOFT_MAX_W,
+            "W",
         ),
         TuneParam::ApuStapmTime | TuneParam::ApuSlowTime => {
             format!("{}..={} s", apu::APU_TIME_MIN_S, apu::APU_TIME_MAX_S)
         }
-        TuneParam::ApuFast => format!(
-            "{}..={} W (soft <= {} W)",
+        TuneParam::ApuFast => format_limit_range(
             apu::APU_POWER_MIN_W,
             apu::APU_POWER_MAX_W,
-            apu::APU_FAST_POWER_SOFT_MAX_W
+            apu::APU_FAST_POWER_SOFT_MAX_W,
+            "W",
         ),
-        TuneParam::ApuTdcSoc => format!(
-            "{}..={} A (soft <= {} A)",
+        TuneParam::ApuTdcSoc => format_limit_range(
             apu::APU_SOC_TDC_MIN_A,
             apu::APU_SOC_TDC_MAX_A,
-            apu::APU_SOC_TDC_SOFT_MAX_A
+            apu::APU_SOC_TDC_SOFT_MAX_A,
+            "A",
         ),
-        TuneParam::ApuEdcSoc => format!(
-            "{}..={} A (soft <= {} A)",
+        TuneParam::ApuEdcSoc => format_limit_range(
             apu::APU_SOC_EDC_MIN_A,
             apu::APU_SOC_EDC_MAX_A,
-            apu::APU_SOC_EDC_SOFT_MAX_A
+            apu::APU_SOC_EDC_SOFT_MAX_A,
+            "A",
         ),
-        TuneParam::ApuSkinTemp | TuneParam::ApuDgpuSkinTemp => format!(
-            "{}..={} °C (soft <= {} °C)",
+        TuneParam::ApuSkinTemp | TuneParam::ApuDgpuSkinTemp => format_limit_range(
             apu::APU_SKIN_TEMP_MIN_C,
             apu::APU_SKIN_TEMP_MAX_C,
-            apu::APU_SKIN_TEMP_SOFT_MAX_C
+            apu::APU_SKIN_TEMP_SOFT_MAX_C,
+            "°C",
         ),
         TuneParam::ApuPowerMode => "auto / max-performance / power-saving".to_string(),
     }

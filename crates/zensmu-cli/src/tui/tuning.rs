@@ -2,6 +2,7 @@
 
 use super::app::App;
 use super::palette;
+use super::render::format_margin_bounds;
 use super::types::{MailboxState, TuneParam, TuneRow, TuneSection, TuneValue};
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::ops::pbo::{self, FusedLimits};
@@ -30,7 +31,7 @@ impl App {
         }
         let bounds_hint = caps
             .co_bounds
-            .map(|b| format!("{}..=+{} (soft >= {})", b.min, b.max, b.soft_min))
+            .map(|b| format_margin_bounds(b.min, b.max, b.soft_min, true))
             .unwrap_or_default();
         rows.push(TuneRow::SectionHeader(
             TuneSection::CurveOptimizer.title().to_string(),
@@ -55,11 +56,11 @@ impl App {
         }
         rows.push(TuneRow::SectionHeader(
             TuneSection::CurveShaper.title().to_string(),
-            format!(
-                "{}..=+{} (soft >= {})",
-                shaper::SHAPER_MIN,
-                shaper::SHAPER_MAX,
-                shaper::SHAPER_SOFT_MIN
+            format_margin_bounds(
+                i32::from(shaper::SHAPER_MIN),
+                i32::from(shaper::SHAPER_MAX),
+                i32::from(shaper::SHAPER_SOFT_MIN),
+                true,
             ),
         ));
         if let MailboxState::FirmwareUnsupported(code) = &self.shaper_state {
@@ -90,8 +91,10 @@ impl App {
             return;
         }
         let tctl_max = pbo::tctl_max_c_for(hw.codename);
-        let pbo_hint = match self.pbo_state.as_loaded() {
-            Some(pbo) => {
+        let pbo_hint = self
+            .pbo_state
+            .as_loaded()
+            .and_then(|pbo| {
                 let mut parts = Vec::new();
                 if let Some(tdp) = pbo.fused.tdp_w {
                     parts.push(format!("TDP {tdp}W"));
@@ -99,14 +102,9 @@ impl App {
                 if let Some(tjmax) = pbo.fused.tjmax_c {
                     parts.push(format!("TjMax {tjmax}°C"));
                 }
-                if parts.is_empty() {
-                    format!("Tctl max {tctl_max}°C")
-                } else {
-                    parts.join(" · ")
-                }
-            }
-            None => format!("Tctl max {tctl_max}°C"),
-        };
+                (!parts.is_empty()).then(|| parts.join(" · "))
+            })
+            .unwrap_or_else(|| format!("Tctl max {tctl_max}°C"));
         rows.push(TuneRow::SectionHeader(
             TuneSection::Pbo.title().to_string(),
             pbo_hint,

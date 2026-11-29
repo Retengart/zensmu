@@ -27,6 +27,17 @@ use zensmu_core::recorder::{self, RecordConfig, RecordFormat, TelemetryRecorder}
 use zensmu_core::safety::bounds;
 use zensmu_core::transport::SmuTransport;
 
+const ERR_COMBINE_OUTPUT_AND_PTS: &str = "cannot combine --output and --pts-name";
+
+fn format_user_service_note(service_name: &str, enable: bool, dry_run: bool) -> String {
+    match (enable, dry_run) {
+        (true, true) => format!("would run `systemctl --user enable --now {service_name}`"),
+        (false, true) => format!("would run `systemctl --user disable --now {service_name}`"),
+        (true, false) => format!("enabled and started {service_name}"),
+        (false, false) => format!("disabled and stopped {service_name}"),
+    }
+}
+
 // ============================================================================
 // Telemetry & Live TUI (`telemetry`, `top`)
 // ============================================================================
@@ -165,55 +176,27 @@ pub(super) fn cmd_record(
                 }
                 Ok(CliOutcome::Success)
             }
-            RecordServiceAction::Enable => {
-                if cli.dry_run {
-                    let status = recorder::read_record_service_status();
-                    emit_record_service_action(
-                        cli,
-                        "record service enable",
-                        true,
-                        status,
-                        format!(
-                            "would run `systemctl --user enable --now {}`",
-                            recorder::USER_RECORD_SERVICE_NAME
-                        ),
-                    );
-                    return Ok(CliOutcome::Success);
-                }
-                let status = recorder::set_record_service_enabled(true)?;
+            RecordServiceAction::Enable | RecordServiceAction::Disable => {
+                let enable = matches!(action, RecordServiceAction::Enable);
+                let action_name = if enable {
+                    "record service enable"
+                } else {
+                    "record service disable"
+                };
+                let status = if cli.dry_run {
+                    recorder::read_record_service_status()
+                } else {
+                    recorder::set_record_service_enabled(enable)?
+                };
                 emit_record_service_action(
                     cli,
-                    "record service enable",
-                    false,
+                    action_name,
+                    cli.dry_run,
                     status,
-                    format!("enabled and started {}", recorder::USER_RECORD_SERVICE_NAME),
-                );
-                Ok(CliOutcome::Success)
-            }
-            RecordServiceAction::Disable => {
-                if cli.dry_run {
-                    let status = recorder::read_record_service_status();
-                    emit_record_service_action(
-                        cli,
-                        "record service disable",
-                        true,
-                        status,
-                        format!(
-                            "would run `systemctl --user disable --now {}`",
-                            recorder::USER_RECORD_SERVICE_NAME
-                        ),
-                    );
-                    return Ok(CliOutcome::Success);
-                }
-                let status = recorder::set_record_service_enabled(false)?;
-                emit_record_service_action(
-                    cli,
-                    "record service disable",
-                    false,
-                    status,
-                    format!(
-                        "disabled and stopped {}",
-                        recorder::USER_RECORD_SERVICE_NAME
+                    format_user_service_note(
+                        recorder::USER_RECORD_SERVICE_NAME,
+                        enable,
+                        cli.dry_run,
                     ),
                 );
                 Ok(CliOutcome::Success)
@@ -227,9 +210,7 @@ pub(super) fn cmd_record(
             identifier,
         }) => {
             if output.is_some() && pts_name.is_some() {
-                return Err(Error::InvalidInput(
-                    "cannot combine --output and --pts-name".into(),
-                ));
+                return Err(Error::InvalidInput(ERR_COMBINE_OUTPUT_AND_PTS.into()));
             }
             let output_path = if let Some(name) = pts_name {
                 recorder::pts_result_path(name)
@@ -277,9 +258,7 @@ pub(super) fn cmd_record_live(
     rec: &RecordCommand,
 ) -> Result<CliOutcome> {
     if rec.pts_name.is_some() && rec.output.is_some() {
-        return Err(Error::InvalidInput(
-            "cannot combine --output and --pts-name".into(),
-        ));
+        return Err(Error::InvalidInput(ERR_COMBINE_OUTPUT_AND_PTS.into()));
     }
     if rec.pts_name.is_some() && rec.format.is_some_and(|f| f != RecordFormatArg::Pts) {
         return Err(Error::InvalidInput(
@@ -470,58 +449,27 @@ pub(super) fn cmd_export(
                 }
                 Ok(CliOutcome::Success)
             }
-            ExportServiceAction::Enable => {
-                if cli.dry_run {
-                    let status = metrics::read_exporter_service_status();
-                    emit_exporter_service_action(
-                        cli,
-                        "export service enable",
-                        true,
-                        status,
-                        format!(
-                            "would run `systemctl --user enable --now {}`",
-                            metrics::USER_EXPORTER_SERVICE_NAME
-                        ),
-                    );
-                    return Ok(CliOutcome::Success);
-                }
-                let status = metrics::set_exporter_service_enabled(true)?;
+            ExportServiceAction::Enable | ExportServiceAction::Disable => {
+                let enable = matches!(action, ExportServiceAction::Enable);
+                let action_name = if enable {
+                    "export service enable"
+                } else {
+                    "export service disable"
+                };
+                let status = if cli.dry_run {
+                    metrics::read_exporter_service_status()
+                } else {
+                    metrics::set_exporter_service_enabled(enable)?
+                };
                 emit_exporter_service_action(
                     cli,
-                    "export service enable",
-                    false,
+                    action_name,
+                    cli.dry_run,
                     status,
-                    format!(
-                        "enabled and started {}",
-                        metrics::USER_EXPORTER_SERVICE_NAME
-                    ),
-                );
-                Ok(CliOutcome::Success)
-            }
-            ExportServiceAction::Disable => {
-                if cli.dry_run {
-                    let status = metrics::read_exporter_service_status();
-                    emit_exporter_service_action(
-                        cli,
-                        "export service disable",
-                        true,
-                        status,
-                        format!(
-                            "would run `systemctl --user disable --now {}`",
-                            metrics::USER_EXPORTER_SERVICE_NAME
-                        ),
-                    );
-                    return Ok(CliOutcome::Success);
-                }
-                let status = metrics::set_exporter_service_enabled(false)?;
-                emit_exporter_service_action(
-                    cli,
-                    "export service disable",
-                    false,
-                    status,
-                    format!(
-                        "disabled and stopped {}",
-                        metrics::USER_EXPORTER_SERVICE_NAME
+                    format_user_service_note(
+                        metrics::USER_EXPORTER_SERVICE_NAME,
+                        enable,
+                        cli.dry_run,
                     ),
                 );
                 Ok(CliOutcome::Success)

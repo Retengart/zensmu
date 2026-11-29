@@ -8,7 +8,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use format::{detected_board_info, format_board_vrm_note, has_apu_telemetry};
+pub(crate) use format::{detected_board_info, format_board_vrm_note};
 pub use json::{print_error, print_json, print_json_compact};
 pub use print::{
     print_bench_report, print_co_table, print_doctor, print_driver_action, print_driver_status,

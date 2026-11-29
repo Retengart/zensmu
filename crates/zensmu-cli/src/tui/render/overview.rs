@@ -24,7 +24,7 @@ use zensmu_core::types::CurveShaperState;
 // ---------------------------------------------------------------------------
 
 pub(super) fn has_apu_telemetry(snap: Option<&TelemetrySnapshot>) -> bool {
-    snap.is_some_and(crate::output::has_apu_telemetry)
+    snap.is_some_and(TelemetrySnapshot::has_apu_telemetry)
 }
 
 pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareContext) {

@@ -146,15 +146,12 @@ pub(super) fn cmd_persist(
             let hw = probe_hw(cli, transport)?;
 
             if cli.dry_run {
-                if !paths.active_profile.exists() {
-                    return Err(Error::InvalidInput(format!(
-                        "cannot enable {} because {} does not exist yet (save a profile first)",
-                        paths.service_name,
-                        paths.active_profile.display()
-                    )));
-                }
-                let prof = Profile::load(&paths.active_profile)?;
-                prof.validate_for(hw.codename, hw.topology.physical_cores, true)?;
+                persist::validate_active_profile_for_enable(
+                    &paths,
+                    hw.codename,
+                    hw.topology.physical_cores,
+                    true,
+                )?;
 
                 let status = persist::read_persist_status(
                     &paths,
@@ -266,6 +263,13 @@ pub(super) enum SnapshotRestoreKind {
     Reset,
 }
 
+fn missing_snapshot_error(kind_label: &str, path: &std::path::Path) -> Error {
+    Error::InvalidInput(format!(
+        "no {kind_label} snapshot found at {} (no prior mutation recorded in this boot)",
+        path.display()
+    ))
+}
+
 pub(super) fn execute_snapshot_restore(
     cli: &Cli,
     transport: &dyn SmuTransport,
@@ -276,22 +280,16 @@ pub(super) fn execute_snapshot_restore(
     let (action, snap, source_path, save_current_as_last_state) = match kind {
         SnapshotRestoreKind::Rollback => {
             let path = store.last_state_path();
-            let snap = store.load_last_state()?.ok_or_else(|| {
-                Error::InvalidInput(format!(
-                    "no last-state snapshot found at {} (no prior mutation recorded in this boot)",
-                    path.display()
-                ))
-            })?;
+            let snap = store
+                .load_last_state()?
+                .ok_or_else(|| missing_snapshot_error("last-state", &path))?;
             ("rollback", snap, path, false)
         }
         SnapshotRestoreKind::Reset => {
             let path = store.boot_baseline_path();
-            let snap = store.load_boot_baseline()?.ok_or_else(|| {
-                Error::InvalidInput(format!(
-                    "no boot-baseline snapshot found at {} (no prior mutation recorded in this boot)",
-                    path.display()
-                ))
-            })?;
+            let snap = store
+                .load_boot_baseline()?
+                .ok_or_else(|| missing_snapshot_error("boot-baseline", &path))?;
             ("reset", snap, path, true)
         }
     };

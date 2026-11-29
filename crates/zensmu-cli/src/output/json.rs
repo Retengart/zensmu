@@ -4,18 +4,19 @@ use super::types::ErrorOutput;
 use serde::Serialize;
 use zensmu_core::error::Error;
 
-pub fn print_json<T: Serialize>(value: &T) {
-    match serde_json::to_string_pretty(value) {
+fn emit_json_result(res: serde_json::Result<String>) {
+    match res {
         Ok(s) => println!("{s}"),
         Err(e) => eprintln!("failed to serialize JSON output: {e}"),
     }
 }
 
+pub fn print_json<T: Serialize>(value: &T) {
+    emit_json_result(serde_json::to_string_pretty(value));
+}
+
 pub fn print_json_compact<T: Serialize>(value: &T) {
-    match serde_json::to_string(value) {
-        Ok(s) => println!("{s}"),
-        Err(e) => eprintln!("failed to serialize JSON output: {e}"),
-    }
+    emit_json_result(serde_json::to_string(value));
 }
 
 pub fn error_kind(err: &Error) -> &'static str {
