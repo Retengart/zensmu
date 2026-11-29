@@ -5,7 +5,10 @@ use super::dkms::{
 };
 use super::package::install_via_release_package;
 use super::status::inspect_driver_status;
-use super::{DriverActionOutput, DriverInstallMethod, DriverInstallOptions};
+use super::{
+    append_secure_boot_hint_if_blocked, DriverActionOutput, DriverInstallMethod,
+    DriverInstallOptions, MODPROBE_RYZEN_SMU_CMD,
+};
 use crate::error::{Error, Result};
 use crate::safety::persist::{ensure_modules_load_conf, DEFAULT_MODULES_LOAD_PATH};
 use std::fs;
@@ -22,12 +25,8 @@ pub fn load_driver(
     let mut notes = Vec::new();
 
     if !before.loaded {
-        steps.push("modprobe ryzen_smu".to_string());
-        if before.secure_boot.blocks_unsigned_modules {
-            if let Some(ref hint) = before.secure_boot.hint {
-                notes.push(hint.clone());
-            }
-        }
+        steps.push(MODPROBE_RYZEN_SMU_CMD.to_string());
+        append_secure_boot_hint_if_blocked(&before, &mut notes);
     } else {
         notes.push(format!(
             "ryzen_smu already loaded at {}",

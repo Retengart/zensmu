@@ -176,6 +176,25 @@ pub fn persist_profile(
     Ok(())
 }
 
+/// Validate that the active boot profile exists and passes validation for this CPU
+/// before enabling `zensmu-apply.service`.
+pub fn validate_active_profile_for_enable(
+    paths: &PersistPaths,
+    host_codename: Codename,
+    host_physical_cores: usize,
+    allow_extreme: bool,
+) -> Result<()> {
+    if !paths.active_profile.exists() {
+        return Err(Error::InvalidInput(format!(
+            "cannot enable {} because {} does not exist yet (save a profile first)",
+            paths.service_name,
+            paths.active_profile.display()
+        )));
+    }
+    let prof = Profile::load(&paths.active_profile)?;
+    prof.validate_for(host_codename, host_physical_cores, allow_extreme)
+}
+
 /// Enable or disable `zensmu-apply.service` via `systemctl`.
 ///
 /// Enabling refuses if `/etc/zensmu/active.toml` is missing or invalid for this CPU.
@@ -187,15 +206,12 @@ pub fn set_service_enabled(
     allow_extreme: bool,
 ) -> Result<String> {
     if enable {
-        if !paths.active_profile.exists() {
-            return Err(Error::InvalidInput(format!(
-                "cannot enable {} because {} does not exist yet (save a profile first)",
-                paths.service_name,
-                paths.active_profile.display()
-            )));
-        }
-        let prof = Profile::load(&paths.active_profile)?;
-        prof.validate_for(host_codename, host_physical_cores, allow_extreme)?;
+        validate_active_profile_for_enable(
+            paths,
+            host_codename,
+            host_physical_cores,
+            allow_extreme,
+        )?;
         ensure_modules_load_conf(&paths.modules_load)?;
     }
 
@@ -237,6 +253,154 @@ pub fn set_service_enabled(
 /// Remove the active boot profile (`/etc/zensmu/active.toml`) if present.
 pub fn remove_active_profile(paths: &PersistPaths) -> Result<bool> {
     remove_file_if_exists(&paths.active_profile)
+}
+
+/// Snapshot of an unprivileged `systemctl --user` service unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UserServiceInspection {
+    pub installed: bool,
+    pub enabled: bool,
+    pub active: bool,
+    pub state: String,
+}
+
+fn env_path_opt(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+fn user_unit_candidate_paths(service_name: &str) -> Vec<PathBuf> {
+    let mut paths = vec![
+        PathBuf::from("/usr/lib/systemd/user").join(service_name),
+        PathBuf::from("/etc/systemd/user").join(service_name),
+    ];
+    if let Some(xdg_config) = env_path_opt("XDG_CONFIG_HOME") {
+        paths.push(xdg_config.join("systemd").join("user").join(service_name));
+    }
+    if let Some(home) = env_path_opt("HOME") {
+        paths.push(
+            home.join(".config")
+                .join("systemd")
+                .join("user")
+                .join(service_name),
+        );
+    }
+    paths
+}
+
+fn query_user_systemctl(service_name: &str, subcommand: &str) -> (bool, String) {
+    match Command::new("systemctl")
+        .args(["--user", subcommand, service_name])
+        .output()
+    {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let state = if !stdout.is_empty() {
+                stdout
+            } else if !stderr.is_empty() {
+                stderr
+            } else if out.status.success() {
+                "ok".to_string()
+            } else {
+                "unknown".to_string()
+            };
+            (out.status.success(), state)
+        }
+        Err(_) => (false, "systemctl-unavailable".to_string()),
+    }
+}
+
+fn is_installed_unit_file_state(state: &str) -> bool {
+    matches!(
+        state,
+        "enabled"
+            | "enabled-runtime"
+            | "linked"
+            | "linked-runtime"
+            | "alias"
+            | "masked"
+            | "masked-runtime"
+            | "static"
+            | "indirect"
+            | "disabled"
+            | "generated"
+            | "transient"
+    )
+}
+
+/// Inspect an unprivileged `systemctl --user` service unit.
+pub(crate) fn inspect_user_service(service_name: &str) -> UserServiceInspection {
+    let unit_file_exists = user_unit_candidate_paths(service_name)
+        .iter()
+        .any(|p| p.exists());
+    let (enabled_ok, enabled_state) = query_user_systemctl(service_name, "is-enabled");
+    let (active_ok, active_state) = query_user_systemctl(service_name, "is-active");
+
+    let installed = unit_file_exists || is_installed_unit_file_state(&enabled_state);
+    let enabled =
+        enabled_ok && matches!(enabled_state.as_str(), "enabled" | "enabled-runtime" | "ok");
+    let active = active_ok && matches!(active_state.as_str(), "active" | "ok");
+
+    let state = if active {
+        "active".to_string()
+    } else if matches!(
+        active_state.as_str(),
+        "activating" | "deactivating" | "reloading" | "failed"
+    ) {
+        active_state
+    } else if enabled {
+        "enabled".to_string()
+    } else if installed {
+        if is_installed_unit_file_state(&enabled_state) {
+            enabled_state
+        } else {
+            "disabled".to_string()
+        }
+    } else if enabled_state == "systemctl-unavailable" {
+        "systemctl-unavailable".to_string()
+    } else {
+        "not-installed".to_string()
+    };
+
+    UserServiceInspection {
+        installed,
+        enabled,
+        active,
+        state,
+    }
+}
+
+/// Enable (`enable --now`) or disable (`disable --now`) a `systemctl --user` unit.
+pub(crate) fn set_user_service_enabled(service_name: &str, enable: bool) -> Result<()> {
+    let current = inspect_user_service(service_name);
+    if !current.installed {
+        return Err(Error::InvalidInput(format!(
+            "{service_name} is not installed (expected in /usr/lib/systemd/user/ or ~/.config/systemd/user/)"
+        )));
+    }
+
+    let verb = if enable { "enable" } else { "disable" };
+    let out = Command::new("systemctl")
+        .args(["--user", verb, "--now", service_name])
+        .output()
+        .map_err(|e| {
+            Error::InvalidInput(format!(
+                "failed to execute systemctl --user {verb} --now {service_name}: {e}"
+            ))
+        })?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let msg = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(Error::InvalidInput(format!(
+            "systemctl --user {verb} --now {service_name} failed: {msg}"
+        )));
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

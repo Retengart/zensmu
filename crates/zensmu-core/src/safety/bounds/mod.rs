@@ -1,6 +1,6 @@
 //! Human-friendly unit and spec parsers plus safe hardware range validators.
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, NO_VERIFIED_CAPABILITY_PROFILE};
 use crate::hw::profiles::{capabilities_for, CoBounds};
 use crate::types::{Codename, TempBand};
 
@@ -68,19 +68,33 @@ pub const SKIN_TEMP_MIN_C: u32 = 30;
 pub const SKIN_TEMP_MAX_C: u32 = 105;
 pub const SKIN_TEMP_SOFT_MAX_C: u32 = 80;
 
+const REASON_GT_ZERO: &str = "must be greater than zero";
+const REASON_OVERFLOW: &str = "numeric overflow";
+
+fn invalid_value_err(kind: &str, original: &str, reason: &str) -> Error {
+    Error::InvalidInput(format!("invalid {kind} value '{original}': {reason}"))
+}
+
+fn positive_u32_from_u64(val: u64, original: &str, kind: &str) -> Result<u32> {
+    if val == 0 {
+        return Err(invalid_value_err(kind, original, REASON_GT_ZERO));
+    }
+    u32::try_from(val).map_err(|_| invalid_value_err(kind, original, "exceeds maximum u32 range"))
+}
+
 /// Parse a positive unsigned integer with no leading sign or non-digit characters.
 fn parse_strict_u64(num_str: &str, original: &str, kind: &str) -> Result<u64> {
     let trimmed = num_str.trim();
     if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Error::InvalidInput(format!(
-            "invalid {kind} value '{original}': expected a positive integer"
-        )));
+        return Err(invalid_value_err(
+            kind,
+            original,
+            "expected a positive integer",
+        ));
     }
-    trimmed.parse::<u64>().map_err(|_| {
-        Error::InvalidInput(format!(
-            "invalid {kind} value '{original}': numeric overflow"
-        ))
-    })
+    trimmed
+        .parse::<u64>()
+        .map_err(|_| invalid_value_err(kind, original, REASON_OVERFLOW))
 }
 
 fn parse_milli_or_base_unit(
@@ -100,30 +114,23 @@ fn parse_milli_or_base_unit(
     let value_u64 = if let Some(num_part) = lower.strip_suffix(milli_suffix) {
         let milli = parse_strict_u64(num_part, s, kind)?;
         if milli < 1000 {
-            return Err(Error::InvalidInput(format!(
-                "invalid {kind} value '{s}': {milli_label} value must be at least 1000{base_label}"
-            )));
+            return Err(invalid_value_err(
+                kind,
+                s,
+                &format!("{milli_label} value must be at least 1000{base_label}"),
+            ));
         }
-        milli.checked_add(500).ok_or_else(|| {
-            Error::InvalidInput(format!("invalid {kind} value '{s}': numeric overflow"))
-        })? / 1000
+        milli
+            .checked_add(500)
+            .ok_or_else(|| invalid_value_err(kind, s, REASON_OVERFLOW))?
+            / 1000
     } else if let Some(num_part) = lower.strip_suffix(base_suffix) {
         parse_strict_u64(num_part, s, kind)?
     } else {
         parse_strict_u64(trimmed, s, kind)?
     };
 
-    if value_u64 == 0 {
-        return Err(Error::InvalidInput(format!(
-            "invalid {kind} value '{s}': must be greater than zero"
-        )));
-    }
-
-    u32::try_from(value_u64).map_err(|_| {
-        Error::InvalidInput(format!(
-            "invalid {kind} value '{s}': exceeds maximum u32 range"
-        ))
-    })
+    positive_u32_from_u64(value_u64, s, kind)
 }
 
 /// Parse a positive wattage value.
@@ -162,17 +169,7 @@ pub fn parse_celsius(s: &str) -> Result<u32> {
         .unwrap_or(trimmed);
 
     let temp_u64 = parse_strict_u64(num_part, s, "temperature")?;
-    if temp_u64 == 0 {
-        return Err(Error::InvalidInput(format!(
-            "invalid temperature value '{s}': must be greater than zero"
-        )));
-    }
-
-    u32::try_from(temp_u64).map_err(|_| {
-        Error::InvalidInput(format!(
-            "invalid temperature value '{s}': exceeds maximum u32 range"
-        ))
-    })
+    positive_u32_from_u64(temp_u64, s, "temperature")
 }
 
 /// Parse a positive frequency value in MHz.
@@ -196,42 +193,30 @@ pub fn parse_mhz(s: &str) -> Result<u32> {
             || !num_str.bytes().all(|b| b.is_ascii_digit() || b == b'.')
             || num_str.bytes().filter(|&b| b == b'.').count() > 1
         {
-            return Err(Error::InvalidInput(format!(
-                "invalid frequency value '{s}': expected positive number before GHz"
-            )));
+            return Err(invalid_value_err(
+                "frequency",
+                s,
+                "expected positive number before GHz",
+            ));
         }
 
         let ghz: f64 = num_str
             .parse()
             .map_err(|_| Error::InvalidInput(format!("invalid frequency value '{s}'")))?;
         if !ghz.is_finite() || ghz <= 0.0 {
-            return Err(Error::InvalidInput(format!(
-                "invalid frequency value '{s}': must be greater than zero"
-            )));
+            return Err(invalid_value_err("frequency", s, REASON_GT_ZERO));
         }
 
         let mhz_f = (ghz * 1000.0).round();
         if !mhz_f.is_finite() || mhz_f < 1.0 || mhz_f > u32::MAX as f64 {
-            return Err(Error::InvalidInput(format!(
-                "invalid frequency value '{s}': out of u32 MHz range"
-            )));
+            return Err(invalid_value_err("frequency", s, "out of u32 MHz range"));
         }
         return Ok(mhz_f as u32);
     }
 
     let num_part = lower.strip_suffix("mhz").unwrap_or(trimmed);
     let mhz_u64 = parse_strict_u64(num_part, s, "frequency")?;
-    if mhz_u64 == 0 {
-        return Err(Error::InvalidInput(format!(
-            "invalid frequency value '{s}': must be greater than zero"
-        )));
-    }
-
-    u32::try_from(mhz_u64).map_err(|_| {
-        Error::InvalidInput(format!(
-            "invalid frequency value '{s}': exceeds maximum u32 range"
-        ))
-    })
+    positive_u32_from_u64(mhz_u64, s, "frequency")
 }
 
 /// Parse per-core Curve Optimizer assignment specs into `(core_index, margin)` pairs.
@@ -337,7 +322,9 @@ fn split_assignment(token: &str) -> Result<Option<(&str, &str)>> {
     Ok(eq_pos.map(|i| (&token[..i], &token[i + 1..])))
 }
 
-fn expand_core_target(target: &str, max_cores: usize) -> Result<Vec<u32>> {
+/// Expand a single core index or inclusive core range (`"0"`, `"2..7"`, `"2..=7"`, `"2-7"`),
+/// validating every index `< max_cores`.
+pub fn expand_core_target(target: &str, max_cores: usize) -> Result<Vec<u32>> {
     let target = target.trim();
     let range_parts = if let Some((a, b)) = target.split_once("..=") {
         Some((a, b))
@@ -362,7 +349,8 @@ fn expand_core_target(target: &str, max_cores: usize) -> Result<Vec<u32>> {
     }
 }
 
-fn parse_core_index(s: &str, max_cores: usize) -> Result<u32> {
+/// Parse a non-negative physical core index and validate it is `< max_cores`.
+pub fn parse_core_index(s: &str, max_cores: usize) -> Result<u32> {
     let trimmed = s.trim();
     if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
         return Err(Error::InvalidInput(format!(
@@ -471,14 +459,11 @@ pub fn parse_duration_ms(s: &str) -> Result<u64> {
 
     let raw = parse_strict_u64(num_part, s, "duration")?;
     if raw == 0 {
-        return Err(Error::InvalidInput(format!(
-            "invalid duration value '{s}': must be greater than zero"
-        )));
+        return Err(invalid_value_err("duration", s, REASON_GT_ZERO));
     }
 
-    raw.checked_mul(multiplier).ok_or_else(|| {
-        Error::InvalidInput(format!("invalid duration value '{s}': numeric overflow"))
-    })
+    raw.checked_mul(multiplier)
+        .ok_or_else(|| invalid_value_err("duration", s, REASON_OVERFLOW))
 }
 
 /// Parse a positive duration into whole seconds (minimum 1 second for sub-second values like `"500ms"`).
@@ -526,7 +511,7 @@ pub fn validate_co_margin_for_codename(
 ) -> Result<()> {
     let caps = capabilities_for(codename).ok_or_else(|| Error::UnsupportedCpu {
         codename: codename.to_string(),
-        detail: "no verified capability profile for this CPU".into(),
+        detail: NO_VERIFIED_CAPABILITY_PROFILE.into(),
     })?;
     let bounds = caps.co_bounds.ok_or_else(|| Error::UnsupportedCapability {
         capability: "curve_optimizer",

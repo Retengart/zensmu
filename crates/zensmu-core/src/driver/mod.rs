@@ -34,7 +34,8 @@ pub use dkms::{
 pub use lifecycle::{install_driver, load_driver, uninstall_driver};
 pub use lockdown::{
     detect_secure_boot, parse_lockdown_mode, parse_mokutil_sb_state, parse_secure_boot_efivar,
-    secure_boot_status_from, SecureBootStatus, KERNEL_LOCKDOWN_PATH, SECURE_BOOT_EFIVAR_PATH,
+    secure_boot_status_from, SecureBootStatus, BLOCKS_UNSIGNED_MODULES_SUFFIX,
+    KERNEL_LOCKDOWN_PATH, SECURE_BOOT_EFIVAR_PATH,
 };
 pub use package::{parse_sha256_for_filename, select_release_assets};
 pub use status::{driver_remediation_hint, format_driver_remediation_hint, inspect_driver_status};
@@ -52,6 +53,61 @@ pub const ZENSMU_MANAGED_MARKER: &str = ".zensmu-managed";
 
 /// Header comment written to `/etc/modules-load.d/ryzen_smu.conf` when created by `zensmu`.
 pub const ZENSMU_MODULES_LOAD_MARKER: &str = "# Managed by zensmu";
+
+pub(super) const MODPROBE_RYZEN_SMU_CMD: &str = "modprobe ryzen_smu";
+pub(super) const SECURE_BOOT_MOK_FALLBACK_HINT: &str =
+    "Secure Boot / kernel lockdown blocks unsigned modules; sign with MOK";
+
+pub(super) fn ensure_modules_load_step() -> String {
+    format!(
+        "Ensure 'ryzen_smu' in {}",
+        crate::safety::persist::DEFAULT_MODULES_LOAD_PATH
+    )
+}
+
+pub(super) fn append_secure_boot_hint_if_blocked(status: &DriverStatus, notes: &mut Vec<String>) {
+    if !status.loaded && status.secure_boot.blocks_unsigned_modules {
+        if let Some(ref hint) = status.secure_boot.hint {
+            notes.push(hint.clone());
+        }
+    }
+}
+
+/// Configure `/etc/modules-load.d/ryzen_smu.conf` (if requested) and load `ryzen_smu`
+/// via `modprobe`, returning a contextual `DriverNotLoaded` error on failure.
+pub(super) fn configure_autoload_and_modprobe(
+    sysfs_path: &std::path::Path,
+    opts: &DriverInstallOptions,
+    before: &DriverStatus,
+    installed_desc: &str,
+    fallback_hint: &str,
+) -> crate::error::Result<()> {
+    if opts.configure_autoload {
+        crate::safety::persist::ensure_modules_load_conf(std::path::Path::new(
+            crate::safety::persist::DEFAULT_MODULES_LOAD_PATH,
+        ))?;
+    }
+    let mod_out = cmd::run_cmd("modprobe", &["ryzen_smu"], &[])?;
+    if !mod_out.status.success() {
+        let extra = if before.secure_boot.blocks_unsigned_modules {
+            before
+                .secure_boot
+                .hint
+                .as_deref()
+                .unwrap_or(SECURE_BOOT_MOK_FALLBACK_HINT)
+        } else {
+            fallback_hint
+        };
+        return Err(crate::error::Error::DriverNotLoaded {
+            path: format!(
+                "{} ({installed_desc}, but `modprobe ryzen_smu` failed: {}; {extra})",
+                sysfs_path.display(),
+                String::from_utf8_lossy(&mod_out.stderr).trim()
+            ),
+        });
+    }
+    Ok(())
+}
 
 /// Detected Linux distribution family for `ryzen_smu` installation guidance and packaging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

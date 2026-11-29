@@ -115,6 +115,14 @@ pub fn read_kernel_release() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+const MANUAL_PREREQ_HEADER: &str = "# Or install prerequisites + build manually via DKMS:";
+
+fn manual_dkms_clone_command() -> String {
+    format!(
+        "git clone {RYZEN_SMU_UPSTREAM_GIT} /tmp/ryzen_smu && sudo make -C /tmp/ryzen_smu dkms-install && sudo modprobe ryzen_smu"
+    )
+}
+
 /// Build distro-specific installation commands for `ryzen_smu` (DKMS build first-class).
 pub fn manual_install_commands(family: DistroFamily) -> Vec<String> {
     let mut cmds = vec![
@@ -126,33 +134,25 @@ pub fn manual_install_commands(family: DistroFamily) -> Vec<String> {
             cmds.push("paru -S ryzen_smu-dkms-git && sudo modprobe ryzen_smu".to_string());
         }
         DistroFamily::Debian => {
-            cmds.push("# Or install prerequisites + build manually via DKMS:".to_string());
+            cmds.push(MANUAL_PREREQ_HEADER.to_string());
             cmds.push(
                 "sudo apt install dkms build-essential git linux-headers-$(uname -r)".to_string(),
             );
-            cmds.push(format!(
-                "git clone {RYZEN_SMU_UPSTREAM_GIT} /tmp/ryzen_smu && sudo make -C /tmp/ryzen_smu dkms-install && sudo modprobe ryzen_smu"
-            ));
+            cmds.push(manual_dkms_clone_command());
         }
         DistroFamily::Fedora => {
-            cmds.push("# Or install prerequisites + build manually via DKMS:".to_string());
+            cmds.push(MANUAL_PREREQ_HEADER.to_string());
             cmds.push("sudo dnf install dkms gcc make git kernel-devel-$(uname -r)".to_string());
-            cmds.push(format!(
-                "git clone {RYZEN_SMU_UPSTREAM_GIT} /tmp/ryzen_smu && sudo make -C /tmp/ryzen_smu dkms-install && sudo modprobe ryzen_smu"
-            ));
+            cmds.push(manual_dkms_clone_command());
         }
         DistroFamily::OpenSuse => {
-            cmds.push("# Or install prerequisites + build manually via DKMS:".to_string());
+            cmds.push(MANUAL_PREREQ_HEADER.to_string());
             cmds.push("sudo zypper install dkms gcc make git kernel-default-devel".to_string());
-            cmds.push(format!(
-                "git clone {RYZEN_SMU_UPSTREAM_GIT} /tmp/ryzen_smu && sudo make -C /tmp/ryzen_smu dkms-install && sudo modprobe ryzen_smu"
-            ));
+            cmds.push(manual_dkms_clone_command());
         }
         DistroFamily::Other => {
             cmds.push("# Or build manually via DKMS:".to_string());
-            cmds.push(format!(
-                "git clone {RYZEN_SMU_UPSTREAM_GIT} /tmp/ryzen_smu && sudo make -C /tmp/ryzen_smu dkms-install && sudo modprobe ryzen_smu"
-            ));
+            cmds.push(manual_dkms_clone_command());
         }
     }
     cmds

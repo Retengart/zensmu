@@ -2,25 +2,34 @@ use crate::error::{Error, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn affinity_io_error(logical_cpu: u32, source: std::io::Error) -> Error {
+    Error::Io {
+        path: format!("sched_setaffinity(cpu={logical_cpu})"),
+        source,
+    }
+}
+
 /// Pin the calling OS thread to a single Linux logical CPU ID via `sched_setaffinity`.
 #[cfg(target_os = "linux")]
 pub(super) fn pin_current_thread_to_cpu(logical_cpu: u32) -> Result<()> {
-    let cpu_idx = usize::try_from(logical_cpu).map_err(|_| Error::Io {
-        path: format!("sched_setaffinity(cpu={logical_cpu})"),
-        source: std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("logical CPU ID {logical_cpu} out of range"),
-        ),
+    let cpu_idx = usize::try_from(logical_cpu).map_err(|_| {
+        affinity_io_error(
+            logical_cpu,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("logical CPU ID {logical_cpu} out of range"),
+            ),
+        )
     })?;
     let max_cpus = usize::try_from(libc::CPU_SETSIZE).unwrap_or(1024);
     if cpu_idx >= max_cpus {
-        return Err(Error::Io {
-            path: format!("sched_setaffinity(cpu={logical_cpu})"),
-            source: std::io::Error::new(
+        return Err(affinity_io_error(
+            logical_cpu,
+            std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!("logical CPU ID {logical_cpu} exceeds CPU_SETSIZE ({max_cpus})"),
             ),
-        });
+        ));
     }
 
     // SAFETY: `cpu_set_t` is a POD bitset zero-initialized before setting a single
@@ -33,24 +42,23 @@ pub(super) fn pin_current_thread_to_cpu(logical_cpu: u32) -> Result<()> {
         libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set)
     };
     if rc != 0 {
-        let source = std::io::Error::last_os_error();
-        return Err(Error::Io {
-            path: format!("sched_setaffinity(cpu={logical_cpu})"),
-            source,
-        });
+        return Err(affinity_io_error(
+            logical_cpu,
+            std::io::Error::last_os_error(),
+        ));
     }
     Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn pin_current_thread_to_cpu(logical_cpu: u32) -> Result<()> {
-    Err(Error::Io {
-        path: format!("sched_setaffinity(cpu={logical_cpu})"),
-        source: std::io::Error::new(
+    Err(affinity_io_error(
+        logical_cpu,
+        std::io::Error::new(
             std::io::ErrorKind::Unsupported,
             "CPU affinity pinning is only supported on Linux",
         ),
-    })
+    ))
 }
 
 /// Read live per-logical-CPU clock frequency in MHz from Linux `cpufreq` sysfs.

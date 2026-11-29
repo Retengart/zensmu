@@ -9,12 +9,33 @@ use crate::hw::identity::HardwareContext;
 use crate::hw::profiles::{DualOpcode, OpcodeSpec};
 use crate::ops::co::MailboxHealthCache;
 use crate::transport::SmuTransport;
-use crate::types::SmuArgs;
+use crate::types::{PlannedOp, SmuArgs};
 
 /// Internal execution descriptor shared by batched PBO and APU write operations.
 pub(crate) enum ExecOp {
     Single(OpcodeSpec, SmuArgs),
     Dual(DualOpcode, SmuArgs),
+}
+
+/// Queue a dual-mailbox write operation into both the dry-run `planned` list and
+/// the executable `exec_ops` queue.
+pub(crate) fn push_dual_op(
+    planned: &mut Vec<PlannedOp>,
+    exec_ops: &mut Vec<ExecOp>,
+    op: DualOpcode,
+    args: SmuArgs,
+    description: String,
+    target: String,
+) {
+    planned.push(PlannedOp {
+        description,
+        mailbox: op.primary.mailbox,
+        opcode: op.primary.opcode,
+        args,
+        current: None,
+        target,
+    });
+    exec_ops.push(ExecOp::Dual(op, args));
 }
 
 /// Health-check every distinct target mailbox once, then execute all queued operations

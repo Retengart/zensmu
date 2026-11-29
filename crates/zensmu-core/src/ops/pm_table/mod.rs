@@ -72,6 +72,26 @@ pub struct TelemetrySnapshot {
     pub cldo_vddg_ccd_v: Option<f32>,
 }
 
+impl TelemetrySnapshot {
+    /// Returns `true` when any mobile APU DPTC telemetry field is populated.
+    pub fn has_apu_telemetry(&self) -> bool {
+        self.stapm_value_w.is_some()
+            || self.stapm_limit_w.is_some()
+            || self.slow_value_w.is_some()
+            || self.slow_limit_w.is_some()
+            || self.apu_slow_value_w.is_some()
+            || self.apu_slow_limit_w.is_some()
+            || self.tdc_soc_value_a.is_some()
+            || self.tdc_soc_limit_a.is_some()
+            || self.edc_soc_value_a.is_some()
+            || self.edc_soc_limit_a.is_some()
+            || self.apu_skin_temp_value_c.is_some()
+            || self.apu_skin_temp_limit_c.is_some()
+            || self.dgpu_skin_temp_value_c.is_some()
+            || self.dgpu_skin_temp_limit_c.is_some()
+    }
+}
+
 fn read_f32_sane(raw: &[u8], offset: Option<usize>, min: f32, max: f32) -> Option<f32> {
     let off = offset?;
     let end = off.checked_add(4)?;

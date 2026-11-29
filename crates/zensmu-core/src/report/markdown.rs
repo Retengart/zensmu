@@ -1,5 +1,6 @@
 use super::system::SystemBoardInfo;
 use super::DebugReport;
+use crate::driver::BLOCKS_UNSIGNED_MODULES_SUFFIX;
 use crate::types::{Codename, FreqTier};
 use std::fmt::Write as _;
 
@@ -108,17 +109,13 @@ impl DebugReport {
         let _ = writeln!(md, "| Kernel | `{}` |", escape_md_cell(kernel_str));
 
         if let Some(ref sb) = self.secure_boot {
-            let sb_state = match sb.secure_boot_enabled {
-                Some(true) => "enabled",
-                Some(false) => "disabled",
-                None => "unknown",
-            };
+            let sb_state = sb.state_label();
             let lockdown = match sb.lockdown_mode.as_deref() {
                 Some(mode) => format!("lockdown: `{}`", escape_md_cell(mode)),
                 None => "lockdown: unavailable".to_string(),
             };
             let suffix = if sb.blocks_unsigned_modules {
-                " (blocks unsigned modules)"
+                BLOCKS_UNSIGNED_MODULES_SUFFIX
             } else {
                 ""
             };

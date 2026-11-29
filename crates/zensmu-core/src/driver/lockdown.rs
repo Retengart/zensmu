@@ -9,6 +9,11 @@ pub const SECURE_BOOT_EFIVAR_PATH: &str =
 /// Linux Security Module kernel lockdown mode path (bracketed token is active).
 pub const KERNEL_LOCKDOWN_PATH: &str = "/sys/kernel/security/lockdown";
 
+/// Shared suffix appended when Secure Boot or kernel lockdown blocks unsigned modules.
+pub const BLOCKS_UNSIGNED_MODULES_SUFFIX: &str = " (blocks unsigned modules)";
+
+const SECURE_BOOT_MOK_REMEDIATION: &str = "which blocks unsigned out-of-tree modules like ryzen_smu. Sign the DKMS module with a Machine Owner Key (enroll via `sudo mokutil --import /var/lib/dkms/mok.pub` and reboot) or disable Secure Boot in UEFI firmware.";
+
 /// UEFI Secure Boot and Linux kernel lockdown inspection state.
 ///
 /// Out-of-tree DKMS modules such as `ryzen_smu` cannot be loaded unsigned when
@@ -23,6 +28,17 @@ pub struct SecureBootStatus {
     pub blocks_unsigned_modules: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+}
+
+impl SecureBootStatus {
+    /// Human-readable Secure Boot state (`"enabled"`, `"disabled"`, or `"unknown"`).
+    pub fn state_label(&self) -> &'static str {
+        match self.secure_boot_enabled {
+            Some(true) => "enabled",
+            Some(false) => "disabled",
+            None => "unknown",
+        }
+    }
 }
 
 /// Parse raw bytes from `/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c`.
@@ -79,11 +95,11 @@ pub fn secure_boot_status_from(
     let hint = if blocks_unsigned_modules {
         match (secure_boot_enabled, lockdown_mode.as_deref()) {
             (Some(true), Some(mode @ ("integrity" | "confidentiality"))) => Some(format!(
-                "UEFI Secure Boot is enabled (kernel lockdown: {mode}), which blocks unsigned out-of-tree modules like ryzen_smu. Sign the DKMS module with a Machine Owner Key (enroll via `sudo mokutil --import /var/lib/dkms/mok.pub` and reboot) or disable Secure Boot in UEFI firmware."
+                "UEFI Secure Boot is enabled (kernel lockdown: {mode}), {SECURE_BOOT_MOK_REMEDIATION}"
             )),
-            (Some(true), _) => Some(
-                "UEFI Secure Boot is enabled, which blocks unsigned out-of-tree modules like ryzen_smu. Sign the DKMS module with a Machine Owner Key (enroll via `sudo mokutil --import /var/lib/dkms/mok.pub` and reboot) or disable Secure Boot in UEFI firmware.".to_string(),
-            ),
+            (Some(true), _) => Some(format!(
+                "UEFI Secure Boot is enabled, {SECURE_BOOT_MOK_REMEDIATION}"
+            )),
             (_, Some(mode)) => Some(format!(
                 "Kernel lockdown mode is `{mode}`, which blocks unsigned out-of-tree modules like ryzen_smu. Sign the DKMS module with an enrolled MOK (`sudo mokutil --import /var/lib/dkms/mok.pub`) or disable Secure Boot / kernel lockdown."
             )),

@@ -1,7 +1,21 @@
 use thiserror::Error;
 
+/// Shared user-facing title shown when a CPU/BIOS reports `Overclockable: no`.
+pub const OVERCLOCKING_LOCKED_TITLE: &str = "Overclocking locked by CPU/BIOS (Overclockable: no)";
+
 /// Shared user-facing explanation shown when a CPU/BIOS reports `Overclockable: no`.
 pub const OVERCLOCKING_LOCKED_HINT: &str = "Curve Optimizer is fused off or locked by your CPU/OEM BIOS (e.g. non-HX mobile Ryzen). Power and thermal limits (PBO / APU limits) usually still work.";
+
+/// Shared detail string when a CPU codename has no verified capability profile.
+pub const NO_VERIFIED_CAPABILITY_PROFILE: &str = "no verified capability profile for this CPU";
+
+/// Shared actionable hint suggesting a raw PM table hardware-support report.
+pub const REPORT_PM_TABLE_HINT: &str =
+    "Help add support for this PM table layout by running: zensmu report --raw-pm-table --open";
+
+/// Shared user-facing heading when motherboard/BIOS firmware clamps a limit below requested.
+pub const BOARD_BIOS_CLAMPED_TITLE: &str =
+    "Board/BIOS firmware clamped limit — check BIOS PBO Limits";
 
 /// SMU hardware return codes (see ryzen_smu `smu.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -202,9 +216,7 @@ impl Error {
             Self::UnsupportedCpu { .. } | Self::IdentityMismatch { .. } => Some(
                 "Help add support for this CPU by filing a privacy-safe report: zensmu report --open (or sudo zensmu report --create)",
             ),
-            Self::UnsupportedPmTable { .. } => Some(
-                "Help add support for this PM table layout by running: zensmu report --raw-pm-table --open",
-            ),
+            Self::UnsupportedPmTable { .. } => Some(REPORT_PM_TABLE_HINT),
             Self::SmuRejected { .. }
             | Self::MailboxUnhealthy { .. }
             | Self::VerificationFailed { .. } => Some(

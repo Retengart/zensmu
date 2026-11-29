@@ -1,11 +1,11 @@
 use super::cmd::{ensure_command_available, make_temp_dir, require_root, run_cmd};
 use super::status::inspect_driver_status;
 use super::{
-    DistroFamily, DriverActionOutput, DriverInstallOptions, DriverStatus, RYZEN_SMU_CHECKSUMS_ASSET,
+    append_secure_boot_hint_if_blocked, ensure_modules_load_step, DistroFamily, DriverActionOutput,
+    DriverInstallOptions, DriverStatus, MODPROBE_RYZEN_SMU_CMD, RYZEN_SMU_CHECKSUMS_ASSET,
 };
 use crate::error::{Error, Result};
 use crate::report::GITHUB_REPO;
-use crate::safety::persist::{ensure_modules_load_conf, DEFAULT_MODULES_LOAD_PATH};
 use std::fs;
 use std::path::Path;
 
@@ -51,20 +51,16 @@ pub(super) fn install_via_release_package(
         DistroFamily::Arch | DistroFamily::Other => {}
     }
     if opts.configure_autoload {
-        steps.push(format!("Ensure 'ryzen_smu' in {DEFAULT_MODULES_LOAD_PATH}"));
+        steps.push(ensure_modules_load_step());
     }
-    steps.push("modprobe ryzen_smu".to_string());
+    steps.push(MODPROBE_RYZEN_SMU_CMD.to_string());
 
     if opts.dry_run {
         let mut dry_notes = vec![
             "Dry-run only: no network download, package install, or module load executed."
                 .to_string(),
         ];
-        if !before.loaded && before.secure_boot.blocks_unsigned_modules {
-            if let Some(ref hint) = before.secure_boot.hint {
-                dry_notes.push(hint.clone());
-            }
-        }
+        append_secure_boot_hint_if_blocked(before, &mut dry_notes);
         return Ok(DriverActionOutput {
             action: "install".to_string(),
             dry_run: true,
@@ -205,26 +201,13 @@ pub(super) fn install_via_release_package(
             DistroFamily::Arch | DistroFamily::Other => {}
         }
 
-        if opts.configure_autoload {
-            ensure_modules_load_conf(Path::new(DEFAULT_MODULES_LOAD_PATH))?;
-        }
-        let mod_out = run_cmd("modprobe", &["ryzen_smu"], &[])?;
-        if !mod_out.status.success() {
-            let extra = if before.secure_boot.blocks_unsigned_modules {
-                before.secure_boot.hint.as_deref().unwrap_or(
-                    "Secure Boot / kernel lockdown blocks unsigned modules; sign with MOK",
-                )
-            } else {
-                "check Secure Boot / kernel headers / dkms status"
-            };
-            return Err(Error::DriverNotLoaded {
-                path: format!(
-                    "{} (package installed, but `modprobe ryzen_smu` failed: {}; {extra})",
-                    sysfs_path.display(),
-                    String::from_utf8_lossy(&mod_out.stderr).trim()
-                ),
-            });
-        }
+        super::configure_autoload_and_modprobe(
+            sysfs_path,
+            opts,
+            before,
+            "package installed",
+            "check Secure Boot / kernel headers / dkms status",
+        )?;
         Ok(())
     })();
 
@@ -232,11 +215,7 @@ pub(super) fn install_via_release_package(
     result?;
 
     let after = inspect_driver_status(sysfs_path);
-    if !after.loaded && after.secure_boot.blocks_unsigned_modules {
-        if let Some(ref hint) = after.secure_boot.hint {
-            notes.push(hint.clone());
-        }
-    }
+    append_secure_boot_hint_if_blocked(&after, &mut notes);
     Ok(DriverActionOutput {
         action: "install".to_string(),
         dry_run: false,

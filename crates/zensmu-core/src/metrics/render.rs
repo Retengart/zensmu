@@ -24,12 +24,19 @@ fn finite_val(val: Option<f32>) -> Option<f32> {
         .map(|v| if v == 0.0 { 0.0 } else { v })
 }
 
+const CORE_POWER_METRIC: &str = "zensmu_core_power_watts";
+const CORE_POWER_HELP: &str = "Current CPU core power in watts.";
+
+fn push_gauge_header(out: &mut String, name: &str, help: &str) {
+    let _ = writeln!(out, "# HELP {name} {help}");
+    let _ = writeln!(out, "# TYPE {name} gauge");
+}
+
 fn push_scalar_gauge(out: &mut String, name: &str, help: &str, val: Option<f32>) {
     let Some(v) = finite_val(val) else {
         return;
     };
-    let _ = writeln!(out, "# HELP {name} {help}");
-    let _ = writeln!(out, "# TYPE {name} gauge");
+    push_gauge_header(out, name, help);
     let _ = writeln!(out, "{name} {v}");
 }
 
@@ -46,8 +53,7 @@ fn push_labeled_gauge(
             continue;
         };
         if !header_written {
-            let _ = writeln!(out, "# HELP {name} {help}");
-            let _ = writeln!(out, "# TYPE {name} gauge");
+            push_gauge_header(out, name, help);
             header_written = true;
         }
         let escaped = escape_prom_label(label_val);
@@ -70,8 +76,7 @@ fn push_per_core_gauge<F>(
             continue;
         };
         if !header_written {
-            let _ = writeln!(out, "# HELP {name} {help}");
-            let _ = writeln!(out, "# TYPE {name} gauge");
+            push_gauge_header(out, name, help);
             header_written = true;
         }
         let _ = writeln!(out, "{name}{{core=\"{}\"}} {v}", core.core);
@@ -113,11 +118,11 @@ pub fn render_prometheus_metrics_with_extended(
         .unwrap_or_else(|| hw.codename.display_name());
     let cpu_name = escape_prom_label(cpu_name_raw);
 
-    let _ = writeln!(
-        out,
-        "# HELP zensmu_info Static hardware and ryzen_smu driver identification metadata."
+    push_gauge_header(
+        &mut out,
+        "zensmu_info",
+        "Static hardware and ryzen_smu driver identification metadata.",
     );
-    let _ = writeln!(out, "# TYPE zensmu_info gauge");
     let _ = writeln!(
         out,
         "zensmu_info{{codename=\"{codename}\",drv_version=\"{drv_version}\",smu_version=\"{smu_version}\",cpu_name=\"{cpu_name}\"}} 1"
@@ -322,26 +327,18 @@ pub fn render_prometheus_metrics_with_extended(
     let cores = extended.map(|e| e.cores.as_slice()).unwrap_or(&[]);
     let mut core_power_header = false;
     if let Some(v) = finite_val(ext_core_power) {
-        let _ = writeln!(
-            out,
-            "# HELP zensmu_core_power_watts Current CPU core power in watts."
-        );
-        let _ = writeln!(out, "# TYPE zensmu_core_power_watts gauge");
-        let _ = writeln!(out, "zensmu_core_power_watts {v}");
+        push_gauge_header(&mut out, CORE_POWER_METRIC, CORE_POWER_HELP);
+        let _ = writeln!(out, "{CORE_POWER_METRIC} {v}");
         core_power_header = true;
     }
     if include_per_core {
         for core in cores {
             if let Some(v) = finite_val(core.power_w) {
                 if !core_power_header {
-                    let _ = writeln!(
-                        out,
-                        "# HELP zensmu_core_power_watts Current CPU core power in watts."
-                    );
-                    let _ = writeln!(out, "# TYPE zensmu_core_power_watts gauge");
+                    push_gauge_header(&mut out, CORE_POWER_METRIC, CORE_POWER_HELP);
                     core_power_header = true;
                 }
-                let _ = writeln!(out, "zensmu_core_power_watts{{core=\"{}\"}} {v}", core.core);
+                let _ = writeln!(out, "{CORE_POWER_METRIC}{{core=\"{}\"}} {v}", core.core);
             }
         }
 

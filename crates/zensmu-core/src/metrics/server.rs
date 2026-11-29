@@ -13,6 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
+const TEXT_PLAIN_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SOCKET_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_HTTP_REQUEST_BYTES: usize = 4096;
@@ -124,7 +125,7 @@ fn handle_connection(
         let _ = write_http_response(
             stream,
             "400 Bad Request",
-            "text/plain; charset=utf-8",
+            TEXT_PLAIN_CONTENT_TYPE,
             "bad request\n",
             false,
             None,
@@ -139,7 +140,7 @@ fn handle_connection(
             let _ = write_http_response(
                 stream,
                 "405 Method Not Allowed",
-                "text/plain; charset=utf-8",
+                TEXT_PLAIN_CONTENT_TYPE,
                 "method not allowed\n",
                 false,
                 Some("Allow: GET, HEAD"),
@@ -167,7 +168,7 @@ fn handle_connection(
                 let _ = write_http_response(
                     stream,
                     "503 Service Unavailable",
-                    "text/plain; charset=utf-8",
+                    TEXT_PLAIN_CONTENT_TYPE,
                     &body,
                     head_only,
                     None,
@@ -178,7 +179,7 @@ fn handle_connection(
             let _ = write_http_response(
                 stream,
                 "200 OK",
-                "text/plain; charset=utf-8",
+                TEXT_PLAIN_CONTENT_TYPE,
                 "ok\n",
                 head_only,
                 None,
@@ -198,7 +199,7 @@ fn handle_connection(
             let _ = write_http_response(
                 stream,
                 "404 Not Found",
-                "text/plain; charset=utf-8",
+                TEXT_PLAIN_CONTENT_TYPE,
                 "not found\n",
                 head_only,
                 None,

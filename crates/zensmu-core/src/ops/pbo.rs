@@ -3,9 +3,11 @@
 
 use crate::error::{Error, Result};
 use crate::hw::identity::HardwareContext;
-use crate::hw::profiles::{DualOpcode, OpcodeSpec};
+use crate::hw::profiles::OpcodeSpec;
 use crate::ops::co::{check_mailbox_health, send_verified};
-use crate::ops::{execute_ops, verify_pm_limits, verify_pm_limits_with_retry, ExecOp};
+use crate::ops::{
+    execute_ops, push_dual_op, verify_pm_limits, verify_pm_limits_with_retry, ExecOp,
+};
 use crate::safety::bounds;
 use crate::transport::SmuTransport;
 use crate::types::{Mailbox, PlannedOp, SmuArgs};
@@ -212,25 +214,6 @@ pub fn get_pbo_status(transport: &dyn SmuTransport, hw: &HardwareContext) -> Res
         flags,
         core_perf_scores,
     })
-}
-
-fn push_dual_op(
-    planned: &mut Vec<PlannedOp>,
-    exec_ops: &mut Vec<ExecOp>,
-    op: DualOpcode,
-    args: SmuArgs,
-    description: String,
-    target: String,
-) {
-    planned.push(PlannedOp {
-        description,
-        mailbox: op.primary.mailbox,
-        opcode: op.primary.opcode,
-        args,
-        current: None,
-        target,
-    });
-    exec_ops.push(ExecOp::Dual(op, args));
 }
 
 /// Apply requested PBO limits, scalar, and/or Fmax boost limit.

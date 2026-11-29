@@ -1,5 +1,5 @@
 use super::{Profile, PROFILE_SCHEMA_VERSION};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, NO_VERIFIED_CAPABILITY_PROFILE};
 use crate::hw::profiles::capabilities_for;
 use crate::safety::bounds::{
     validate_apu_fast_watts, validate_apu_soc_edc_amps, validate_apu_soc_tdc_amps,
@@ -43,7 +43,7 @@ impl Profile {
 
         let caps = capabilities_for(codename).ok_or_else(|| Error::UnsupportedCpu {
             codename: codename.to_string(),
-            detail: "no verified capability profile for this CPU".into(),
+            detail: NO_VERIFIED_CAPABILITY_PROFILE.into(),
         })?;
 
         if let Some(co) = &self.curve_optimizer {

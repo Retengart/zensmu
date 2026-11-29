@@ -9,6 +9,13 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+fn loaded_summary(sysfs_path: &str, drv_version: Option<&str>) -> String {
+    match drv_version {
+        Some(v) => format!("ryzen_smu {v} is loaded at {sysfs_path}"),
+        None => format!("ryzen_smu is loaded at {sysfs_path}"),
+    }
+}
+
 /// Unprivileged inspection of `ryzen_smu` kernel module, DKMS, autoload, and distro state.
 pub fn inspect_driver_status(sysfs_path: &Path) -> DriverStatus {
     let loaded = sysfs_path.exists();
@@ -41,10 +48,7 @@ pub fn inspect_driver_status(sysfs_path: &Path) -> DriverStatus {
     let secure_boot = detect_secure_boot();
 
     let summary = if loaded {
-        match &drv_version {
-            Some(v) => format!("ryzen_smu {v} is loaded at {}", sysfs_path.display()),
-            None => format!("ryzen_smu is loaded at {}", sysfs_path.display()),
-        }
+        loaded_summary(&sysfs_path.display().to_string(), drv_version.as_deref())
     } else if module_installed {
         if secure_boot.blocks_unsigned_modules {
             format!(
@@ -96,7 +100,7 @@ pub fn inspect_driver_status(sysfs_path: &Path) -> DriverStatus {
 /// Format a concise, distro- and Secure-Boot-aware remediation hint from a [`DriverStatus`].
 pub fn format_driver_remediation_hint(st: &DriverStatus) -> String {
     if st.loaded {
-        return format!("ryzen_smu is loaded at {}", st.sysfs_path);
+        return loaded_summary(&st.sysfs_path, None);
     }
     let base = if st.module_installed {
         "ryzen_smu is installed but not loaded — run: sudo zensmu driver load (or: sudo modprobe ryzen_smu)".to_string()
