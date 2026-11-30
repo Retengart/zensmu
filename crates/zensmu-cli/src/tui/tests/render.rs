@@ -29,6 +29,7 @@ fn renders_all_tabs_and_help_without_tty() {
             ViewTab::ClocksVolts,
             ViewTab::CoShaper,
             ViewTab::Tune,
+            ViewTab::TestSweep,
         ] {
             app.active_tab = tab;
             app.show_help = false;
@@ -60,6 +61,7 @@ fn handles_unprivileged_mailbox_gracefully() {
         ViewTab::ClocksVolts,
         ViewTab::CoShaper,
         ViewTab::Tune,
+        ViewTab::TestSweep,
     ] {
         app.active_tab = tab;
         terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
@@ -190,4 +192,150 @@ fn tui_recording_toggle_writes_and_saves_valid_csv() {
     assert_eq!(app.record_format, RecordFormat::Pts);
     assert!(!app.handle_key(press(KeyCode::Char('W')), &transport, &hw));
     assert_eq!(app.record_format, RecordFormat::Csv);
+}
+
+#[test]
+fn tui_test_sweep_tab_controls_dry_run_modal_results_and_markdown_export() {
+    use super::super::bench::{TuiBenchMsg, TuiTestMode};
+    use std::sync::mpsc;
+    use zensmu_core::bench::sweep::{SweepReport, SweepStepResult, SweepStepStatus};
+    use zensmu_core::bench::{BenchReport, BenchWorkload, CoreBenchResult, CoreBenchStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let md_path = dir.path().join("sweep-report.md");
+    let (transport, hw) = mock_9700x();
+    let mut app = App::new(500);
+    app.test_allow_writes = true;
+    app.bench.markdown_export_path_override = Some(md_path.clone());
+    let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    // Jump to [5:Test & Sweep]
+    assert!(!app.handle_key(press(KeyCode::Char('5')), &transport, &hw));
+    assert_eq!(app.active_tab, ViewTab::TestSweep);
+    assert_eq!(app.bench.mode, TuiTestMode::CoreCycler);
+
+    // Cycle workload, duration, passes, stop-on-error in Core-Cycler mode
+    assert!(!app.handle_key(press(KeyCode::Char('c')), &transport, &hw));
+    assert_eq!(app.bench.workload, BenchWorkload::Integer);
+    assert!(!app.handle_key(press(KeyCode::Char('d')), &transport, &hw));
+    assert_eq!(app.bench.core_duration_secs, 30);
+    assert!(!app.handle_key(press(KeyCode::Char('n')), &transport, &hw));
+    assert_eq!(app.bench.passes, 2);
+    assert!(!app.handle_key(press(KeyCode::Char('v')), &transport, &hw));
+    assert!(!app.bench.stop_on_error);
+
+    // Switch to Undervolt Sweep mode and adjust preset/duration/cooldown/keep
+    assert!(!app.handle_key(press(KeyCode::Char('m')), &transport, &hw));
+    assert_eq!(app.bench.mode, TuiTestMode::UndervoltSweep);
+    assert!(!app.handle_key(press(KeyCode::Char('v')), &transport, &hw));
+    assert_eq!(app.bench.sweep_preset_idx, 1);
+    assert!(!app.handle_key(press(KeyCode::Char('d')), &transport, &hw));
+    assert_eq!(app.bench.sweep_duration_secs, 60);
+    assert!(!app.handle_key(press(KeyCode::Char('n')), &transport, &hw));
+    assert_eq!(app.bench.sweep_cooldown_secs, 5);
+    assert!(!app.handle_key(press(KeyCode::Char('k')), &transport, &hw));
+    assert!(app.bench.keep_last_passed);
+
+    // Press Enter -> must open dry-run confirmation modal first (never skip preview!)
+    assert!(!app.handle_key(press(KeyCode::Enter), &transport, &hw));
+    let modal = app
+        .confirm_modal
+        .as_ref()
+        .expect("sweep dry-run modal must open on Enter");
+    assert!(modal.title.contains("Undervolt Sweep"));
+    assert_eq!(modal.ops.len(), 4); // Conservative preset: 0, -10, -15, -20
+                                    // Cancel modal cleanly
+    assert!(!app.handle_key(press(KeyCode::Esc), &transport, &hw));
+    assert!(app.confirm_modal.is_none());
+
+    // Deliver a completed SweepReport via channel and verify drain + render + Markdown export
+    let (tx, rx) = mpsc::channel();
+    app.bench.running = true;
+    app.bench.rx = Some(rx);
+    tx.send(TuiBenchMsg::SweepFinished(Ok(SweepReport {
+        cpu_brand: Some("AMD Ryzen 7 9700X".into()),
+        codename: "granite-ridge".into(),
+        workload_label: "built-in all-core integer (60s, 16 thread(s))".into(),
+        total_duration_secs: 125.0,
+        passed: true,
+        cancelled: false,
+        dmesg_readable: true,
+        last_passed_co: Some(-20),
+        restored_state: Some("kept deepest passing CO -20 (--keep-last-passed)".into()),
+        results: vec![SweepStepResult {
+            step_index: 1,
+            co_margin: -20,
+            status: SweepStepStatus::Passed,
+            exit_code: None,
+            duration_secs: 60.0,
+            iterations: Some(1200),
+            peak_temp_c: Some(74.2),
+            avg_temp_c: Some(72.0),
+            peak_all_core_mhz: Some(5320.0),
+            avg_all_core_mhz: Some(5260.0),
+            peak_power_w: Some(88.0),
+            avg_power_w: Some(86.4),
+            mce_delta_corrected: 0,
+            mce_delta_uncorrected: 0,
+            new_mce_lines: Vec::new(),
+            error: None,
+        }],
+    })))
+    .unwrap();
+    app.drain_bench_events(&transport, &hw);
+    assert!(!app.bench.running);
+    assert!(app.bench.sweep_report.is_some());
+
+    // Render Sweep results at both 120x36 and 80x24
+    for (w, h) in [(120u16, 36u16), (80, 24)] {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(
+            text.contains("Undervolt Sweep"),
+            "missing sweep heading at {w}x{h}"
+        );
+        assert!(text.contains("-20"), "missing CO step -20 at {w}x{h}");
+    }
+
+    // Export Markdown via 'e'
+    assert!(!app.handle_key(press(KeyCode::Char('e')), &transport, &hw));
+    let md = std::fs::read_to_string(&md_path).unwrap();
+    assert!(md.contains("| CO (all-core) |"));
+    assert!(md.contains("-20"));
+
+    // Also render populated Core-Cycler report
+    app.bench.mode = TuiTestMode::CoreCycler;
+    app.bench.core_report = Some(BenchReport {
+        codename: "granite-ridge".into(),
+        workload: BenchWorkload::Integer,
+        passes_completed: 1,
+        total_duration_secs: 15.0,
+        passed: true,
+        cancelled: false,
+        dmesg_readable: true,
+        failed_cores: Vec::new(),
+        results: vec![CoreBenchResult {
+            pass: 1,
+            core_index: 0,
+            logical_cpu: 0,
+            status: CoreBenchStatus::Passed,
+            duration_secs: 15.0,
+            iterations: 500,
+            peak_freq_mhz: Some(5450.0),
+            peak_temp_c: Some(68.0),
+            peak_power_w: Some(55.0),
+            min_voltage_v: None,
+            max_voltage_v: None,
+            mce_delta_corrected: 0,
+            mce_delta_uncorrected: 0,
+            new_mce_lines: Vec::new(),
+            error: None,
+        }],
+    });
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    let text = buffer_text(&terminal);
+    assert!(text.contains("P1 C0"));
+    assert!(text.contains("PASS"));
 }

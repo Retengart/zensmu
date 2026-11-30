@@ -1,6 +1,7 @@
 //! View state, interactive tuning model, confirmation modal, and mailbox load tracking.
 
 use ratatui::style::Color;
+use zensmu_core::bench::sweep::SweepConfig;
 use zensmu_core::error::Error;
 use zensmu_core::ops::apu::ApuSetRequest;
 use zensmu_core::ops::pbo::PboSetRequest;
@@ -17,6 +18,7 @@ pub(super) enum ViewTab {
     ClocksVolts,
     CoShaper,
     Tune,
+    TestSweep,
 }
 
 impl ViewTab {
@@ -25,16 +27,18 @@ impl ViewTab {
             Self::Overview => Self::ClocksVolts,
             Self::ClocksVolts => Self::CoShaper,
             Self::CoShaper => Self::Tune,
-            Self::Tune => Self::Overview,
+            Self::Tune => Self::TestSweep,
+            Self::TestSweep => Self::Overview,
         }
     }
 
     pub(super) fn prev(self) -> Self {
         match self {
-            Self::Overview => Self::Tune,
+            Self::Overview => Self::TestSweep,
             Self::ClocksVolts => Self::Overview,
             Self::CoShaper => Self::ClocksVolts,
             Self::Tune => Self::CoShaper,
+            Self::TestSweep => Self::Tune,
         }
     }
 }
@@ -263,6 +267,10 @@ pub(super) enum ConfirmAction {
         enable: bool,
     },
     ClearBootGuard,
+    RunSweep {
+        config: SweepConfig,
+        keep_last_passed: bool,
+    },
 }
 
 impl ConfirmAction {

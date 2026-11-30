@@ -89,7 +89,7 @@ sudo zensmu top           # Full monitor + interactive [4:Tune] & [P] persistenc
 zensmu-gui                # Unprivileged desktop GUI
 ```
 
-In `zensmu top`: `1`–`4` switch tabs, `←/→` adjust limits, `a`/`Enter` previews & applies, `w`/`W` records telemetry (`CSV`/`JSONL`/`PTS`), `P` persists to boot/resume, `R` rolls back, `?` shows help.
+In `zensmu top`: `1`–`5` switch tabs (including `[5:Test & Sweep]` for Core-Cycler & Undervolt Sweep), `←/→` adjust limits, `a`/`Enter` previews & applies, `w`/`W` records telemetry (`CSV`/`JSONL`/`PTS`), `P` persists to boot/resume, `R` rolls back, `?` shows help. In `zensmu-gui`: `Ctrl+1`–`5` switch tabs, `Ctrl+P` pauses telemetry, `Ctrl +/-/0` adjusts UI zoom.
 
 ### CLI Essentials
 

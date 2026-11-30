@@ -14,12 +14,14 @@ pub(super) struct RollingPlotSpec<'a> {
     pub(super) accent: Color32,
     pub(super) current: Option<f32>,
     pub(super) limit: Option<f64>,
+    pub(super) window_secs: f64,
     pub(super) include_y: &'a [f64],
     pub(super) points: PlotPoints<'a>,
 }
 
 pub(super) fn render_rolling_plot_card(ui: &mut Ui, spec: RollingPlotSpec<'_>) {
     card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
         split_or_wrap_row(
             ui,
             ("plot_header", spec.plot_id),
@@ -44,10 +46,15 @@ pub(super) fn render_rolling_plot_card(ui: &mut Ui, spec: RollingPlotSpec<'_>) {
             .allow_zoom(false)
             .allow_scroll(false)
             .allow_boxed_zoom(false)
+            .include_x(-spec.window_secs.max(10.0))
+            .include_x(0.0)
             .y_axis_label(spec.unit)
             .x_axis_label("seconds ago");
         for &y in spec.include_y {
             plot = plot.include_y(y);
+        }
+        if let Some(lim) = spec.limit.filter(|l| l.is_finite() && *l > 0.0) {
+            plot = plot.include_y((lim * 1.12).max(lim + 6.0));
         }
         plot.show(ui, |plot_ui| {
             plot_ui.line(
@@ -179,9 +186,10 @@ pub(super) fn render_apu_limit_row(
                     .color(TEXT_PRIMARY),
             );
             ui.horizontal(|ui| {
+                let bar_w = (ui.available_width() - 56.0).clamp(80.0, 165.0);
                 ui.add(
                     egui::ProgressBar::new(frac)
-                        .desired_width(165.0)
+                        .desired_width(bar_w)
                         .desired_height(8.0)
                         .corner_radius(egui::CornerRadius::same(4))
                         .fill(fill),
@@ -272,6 +280,8 @@ pub(super) fn metric_row(
         Some(v) => format!("{v:.decimals$} {unit}"),
         None => "—".into(),
     };
-    ui.label(RichText::new(formatted).monospace().strong());
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.label(RichText::new(formatted).monospace().strong());
+    });
     ui.end_row();
 }

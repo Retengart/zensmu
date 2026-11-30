@@ -119,7 +119,8 @@ impl App {
             ConfirmAction::ApplyStaged { .. }
             | ConfirmAction::Rollback(_)
             | ConfirmAction::ResetBootBaseline(_)
-            | ConfirmAction::ResetCoZero => {}
+            | ConfirmAction::ResetCoZero
+            | ConfirmAction::RunSweep { .. } => {}
         }
     }
 
@@ -206,6 +207,15 @@ impl App {
             return;
         }
 
+        if let ConfirmAction::RunSweep {
+            config,
+            keep_last_passed,
+        } = modal.action
+        {
+            self.start_undervolt_sweep(transport, hw, config, keep_last_passed);
+            return;
+        }
+
         // Capture pre-change snapshot and persist boot-baseline + last-state best-effort
         if let Ok(pre) = session::capture_snapshot(transport, hw) {
             let _ = self.snapshot_store.ensure_boot_baseline(&pre);
@@ -237,7 +247,8 @@ impl App {
             ConfirmAction::ResetCoZero => Self::apply_reset_co_zero(transport, hw),
             ConfirmAction::PersistLiveAndEnable
             | ConfirmAction::ToggleBootService { .. }
-            | ConfirmAction::ClearBootGuard => Ok(0),
+            | ConfirmAction::ClearBootGuard
+            | ConfirmAction::RunSweep { .. } => Ok(0),
         };
 
         // Always refresh live mailbox + telemetry right after write attempts

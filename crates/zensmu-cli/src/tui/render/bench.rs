@@ -1,0 +1,519 @@
+//! `[5:Test & Sweep]` tab rendering: Core-Cycler & Undervolt Sweep controls, progress, and tables.
+
+use super::super::app::App;
+use super::super::bench::TuiTestMode;
+use super::super::format::{badge_span, styled_block};
+use super::super::palette;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Cell, Gauge, Padding, Paragraph, Row, Table, Wrap};
+use ratatui::Frame;
+use zensmu_core::bench::sweep::SweepStepStatus;
+use zensmu_core::bench::CoreBenchStatus;
+use zensmu_core::hw::identity::HardwareContext;
+
+pub(super) fn draw_test_sweep_tab(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareContext) {
+    let has_progress = app.bench.running;
+    let constraints = if has_progress {
+        vec![
+            Constraint::Length(5),
+            Constraint::Length(3),
+            Constraint::Min(6),
+        ]
+    } else {
+        vec![Constraint::Length(5), Constraint::Min(6)]
+    };
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
+        .split(area);
+
+    draw_controls_panel(frame, chunks[0], app, hw);
+
+    let results_area = if has_progress {
+        draw_progress_bar(frame, chunks[1], app);
+        chunks[2]
+    } else {
+        chunks[1]
+    };
+
+    match app.bench.mode {
+        TuiTestMode::CoreCycler => draw_core_cycler_results(frame, results_area, app),
+        TuiTestMode::UndervoltSweep => draw_sweep_results(frame, results_area, app),
+    }
+}
+
+fn draw_controls_panel(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareContext) {
+    let (status_label, status_bg) = if app.bench.running {
+        (" RUNNING ", palette::CYAN)
+    } else {
+        match app.bench.mode {
+            TuiTestMode::CoreCycler => match app.bench.core_report.as_ref() {
+                Some(r) if r.cancelled => (" CANCELLED ", palette::YELLOW),
+                Some(r) if r.passed => (" PASSED ", palette::GREEN),
+                Some(_) => (" FAILED ", palette::RED),
+                None => (" UNPRIVILEGED ", palette::GREEN),
+            },
+            TuiTestMode::UndervoltSweep => match app.bench.sweep_report.as_ref() {
+                Some(r) if r.cancelled => (" CANCELLED ", palette::YELLOW),
+                Some(r) if r.passed => (" PASSED ", palette::GREEN),
+                Some(_) => (" STOPPED ON ISSUE ", palette::RED),
+                None if app.can_write() => (" FAIL-FAST ", palette::TEAL),
+                None => (" SUDO REQUIRED ", palette::YELLOW),
+            },
+        }
+    };
+
+    let title = Line::from(vec![
+        Span::styled(
+            " Stability Testing & Undervolt Sweep ",
+            Style::default()
+                .fg(palette::CYAN)
+                .add_modifier(Modifier::BOLD),
+        ),
+        badge_span(status_label, status_bg),
+    ]);
+    let block = styled_block(title, palette::CYAN).padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let mode_line = Line::from(vec![
+        Span::styled("Mode [m]: ", Style::default().fg(palette::MUTED)),
+        if app.bench.mode == TuiTestMode::CoreCycler {
+            badge_span(" Core-Cycler (unpriv) ", palette::TEAL)
+        } else {
+            Span::styled(" Core-Cycler ", Style::default().fg(palette::DIM))
+        },
+        Span::raw("  "),
+        if app.bench.mode == TuiTestMode::UndervoltSweep {
+            badge_span(" Undervolt Sweep (fail-fast) ", palette::ORANGE)
+        } else {
+            Span::styled(" Undervolt Sweep ", Style::default().fg(palette::DIM))
+        },
+    ]);
+
+    let config_line = match app.bench.mode {
+        TuiTestMode::CoreCycler => Line::from(vec![
+            Span::styled("Workload [c]: ", Style::default().fg(palette::MUTED)),
+            Span::styled(
+                format!("{}", app.bench.workload),
+                Style::default()
+                    .fg(palette::FG)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  Per-Core [d]: ", Style::default().fg(palette::MUTED)),
+            Span::styled(
+                format!("{}s", app.bench.core_duration_secs),
+                Style::default().fg(palette::CYAN),
+            ),
+            Span::styled("  Passes [n]: ", Style::default().fg(palette::MUTED)),
+            Span::styled(
+                format!("{}", app.bench.passes),
+                Style::default().fg(palette::CYAN),
+            ),
+            Span::styled("  Stop-on-err [v]: ", Style::default().fg(palette::MUTED)),
+            Span::styled(
+                if app.bench.stop_on_error { "ON" } else { "OFF" },
+                Style::default().fg(if app.bench.stop_on_error {
+                    palette::GREEN
+                } else {
+                    palette::YELLOW
+                }),
+            ),
+        ]),
+        TuiTestMode::UndervoltSweep => {
+            let (preset_name, steps) = app.bench.sweep_preset(hw);
+            let step_list = steps
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            Line::from(vec![
+                Span::styled("Steps [v]: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    format!("{preset_name} ({step_list})"),
+                    Style::default()
+                        .fg(palette::FG)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("  Workload [c]: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    format!("{}", app.bench.workload),
+                    Style::default().fg(palette::CYAN),
+                ),
+                Span::styled("  Dur [d]: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    format!("{}s", app.bench.sweep_duration_secs),
+                    Style::default().fg(palette::CYAN),
+                ),
+                Span::styled("  Cool [n]: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    format!("{}s", app.bench.sweep_cooldown_secs),
+                    Style::default().fg(palette::CYAN),
+                ),
+                Span::styled("  Post [k]: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    if app.bench.keep_last_passed {
+                        "Keep best"
+                    } else {
+                        "Restore"
+                    },
+                    Style::default().fg(if app.bench.keep_last_passed {
+                        palette::ORANGE
+                    } else {
+                        palette::GREEN
+                    }),
+                ),
+            ])
+        }
+    };
+
+    let hint_line = if let Some(ref err) = app.bench.error {
+        Line::from(Span::styled(
+            format!("Error: {err}"),
+            Style::default().fg(palette::RED),
+        ))
+    } else if app.bench.running {
+        Line::from(Span::styled(
+            "Running in background — live PM telemetry stays active. Press 's' or Esc to stop cleanly.",
+            Style::default().fg(palette::TEAL),
+        ))
+    } else if app.bench.mode == TuiTestMode::UndervoltSweep && !app.can_write() {
+        Line::from(Span::styled(
+            "Relaunch with `sudo zensmu top` to run privileged Undervolt Sweep (Core-Cycler works unprivileged).",
+            Style::default().fg(palette::YELLOW),
+        ))
+    } else {
+        Line::from(Span::styled(
+            "Press Enter or 'g' to launch · 'm' switches mode · 'e' exports sweep Markdown to /tmp/zensmu-sweep.md",
+            Style::default().fg(palette::DIM),
+        ))
+    };
+
+    frame.render_widget(
+        Paragraph::new(vec![mode_line, config_line, hint_line]),
+        inner,
+    );
+}
+
+fn draw_progress_bar(frame: &mut Frame, area: Rect, app: &App) {
+    let (label, ratio) = match app.bench.mode {
+        TuiTestMode::CoreCycler => {
+            if let Some(ref p) = app.bench.core_progress {
+                let total = (p.total_cores.max(1) as f64) * (p.total_passes.max(1) as f64);
+                let done =
+                    ((p.pass.saturating_sub(1) as usize) * p.total_cores + p.core_pos) as f64;
+                let cur = if p.target_secs > 0 {
+                    (p.elapsed_secs / (p.target_secs as f64)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let frac = ((done + cur) / total).clamp(0.0, 1.0);
+                let freq = p
+                    .latest_freq_mhz
+                    .map(|m| format!(" · {m:.0} MHz"))
+                    .unwrap_or_default();
+                let temp = p
+                    .latest_temp_c
+                    .map(|c| format!(" · {c:.1}°C"))
+                    .unwrap_or_default();
+                (
+                    format!(
+                        "Pass {}/{} · C{} ({}/{}) · {:.1}s/{}s{freq}{temp}",
+                        p.pass,
+                        p.total_passes,
+                        p.core_index,
+                        p.core_pos + 1,
+                        p.total_cores,
+                        p.elapsed_secs,
+                        p.target_secs
+                    ),
+                    frac,
+                )
+            } else {
+                ("Initializing Core-Cycler worker…".into(), 0.0)
+            }
+        }
+        TuiTestMode::UndervoltSweep => {
+            if let Some(ref p) = app.bench.sweep_progress {
+                let total = p.total_steps.max(1) as f64;
+                let done = p.step_index.saturating_sub(1) as f64;
+                let cur = p
+                    .target_secs
+                    .filter(|&t| t > 0)
+                    .map(|t| (p.elapsed_secs / t as f64).clamp(0.0, 1.0))
+                    .unwrap_or(0.0);
+                let frac = ((done + cur) / total).clamp(0.0, 1.0);
+                let freq = p
+                    .latest_all_core_mhz
+                    .map(|m| format!(" · {m:.0} MHz"))
+                    .unwrap_or_default();
+                let temp = p
+                    .latest_temp_c
+                    .map(|c| format!(" · {c:.1}°C"))
+                    .unwrap_or_default();
+                let pwr = p
+                    .latest_power_w
+                    .map(|w| format!(" · {w:.1} W"))
+                    .unwrap_or_default();
+                (
+                    format!(
+                        "Step {}/{} · CO {:+} · {} · {:.1}s{freq}{temp}{pwr}",
+                        p.step_index,
+                        p.total_steps,
+                        p.co_margin,
+                        p.phase.as_str(),
+                        p.elapsed_secs
+                    ),
+                    frac,
+                )
+            } else {
+                ("Initializing fail-fast Undervolt Sweep…".into(), 0.0)
+            }
+        }
+    };
+
+    let gauge = Gauge::default()
+        .block(styled_block(" Live Progress ", palette::TEAL))
+        .gauge_style(
+            Style::default()
+                .fg(palette::CYAN)
+                .add_modifier(Modifier::BOLD),
+        )
+        .ratio(ratio)
+        .label(label);
+    frame.render_widget(gauge, area);
+}
+
+fn draw_core_cycler_results(frame: &mut Frame, area: Rect, app: &App) {
+    let block =
+        styled_block(" Core-Cycler Results ", palette::BORDER).padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let Some(ref report) = app.bench.core_report else {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "No Core-Cycler results yet.",
+                    Style::default().fg(palette::MUTED),
+                )),
+                Line::from(Span::styled(
+                    "Press Enter or 'g' to cycle deterministic self-checking stress threads core-by-core without root.",
+                    Style::default().fg(palette::DIM),
+                )),
+            ])
+            .wrap(Wrap { trim: false }),
+            inner,
+        );
+        return;
+    };
+
+    let rows: Vec<Row<'_>> = report
+        .results
+        .iter()
+        .map(|r| {
+            let (status, color) = match r.status {
+                CoreBenchStatus::Passed => ("PASS", palette::GREEN),
+                CoreBenchStatus::FailedMce => ("FAIL (MCE)", palette::RED),
+                CoreBenchStatus::FailedCompute => ("FAIL (COMPUTE)", palette::RED),
+                CoreBenchStatus::Cancelled => ("CANCELLED", palette::YELLOW),
+            };
+            let freq = r
+                .peak_freq_mhz
+                .map(|m| format!("{m:.0} MHz"))
+                .unwrap_or_else(|| "—".into());
+            let temp = r
+                .peak_temp_c
+                .map(|c| format!("{c:.1}°C"))
+                .unwrap_or_else(|| "—".into());
+            let mce = format!(
+                "CE+{} UE+{}",
+                r.mce_delta_corrected, r.mce_delta_uncorrected
+            );
+            let detail = r
+                .error
+                .clone()
+                .unwrap_or_else(|| format!("{:.1}s · {} iter", r.duration_secs, r.iterations));
+            Row::new(vec![
+                Cell::from(format!("P{} C{}", r.pass, r.core_index))
+                    .style(Style::default().fg(palette::FG)),
+                Cell::from(status).style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
+                Cell::from(freq).style(Style::default().fg(palette::CYAN)),
+                Cell::from(temp).style(Style::default().fg(palette::YELLOW)),
+                Cell::from(mce).style(Style::default().fg(
+                    if r.mce_delta_corrected > 0 || r.mce_delta_uncorrected > 0 {
+                        palette::RED
+                    } else {
+                        palette::MUTED
+                    },
+                )),
+                Cell::from(detail).style(Style::default().fg(palette::DIM)),
+            ])
+        })
+        .collect();
+
+    let header = Row::new(vec![
+        "Core",
+        "Status",
+        "Peak Clock",
+        "Peak Temp",
+        "MCE Delta",
+        "Detail",
+    ])
+    .style(
+        Style::default()
+            .fg(palette::MUTED)
+            .add_modifier(Modifier::BOLD),
+    );
+    let widths = [
+        Constraint::Length(8),
+        Constraint::Length(14),
+        Constraint::Length(11),
+        Constraint::Length(10),
+        Constraint::Length(12),
+        Constraint::Min(14),
+    ];
+    let table = Table::new(rows, widths).header(header).column_spacing(1);
+    frame.render_widget(table, inner);
+}
+
+fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
+    let block =
+        styled_block(" Undervolt Sweep Results ", palette::BORDER).padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let Some(ref report) = app.bench.sweep_report else {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "No Undervolt Sweep results yet.",
+                    Style::default().fg(palette::MUTED),
+                )),
+                Line::from(Span::styled(
+                    "Press Enter or 'g' to preview dry-run SMU steps and run an automated fail-fast all-core CO sweep.",
+                    Style::default().fg(palette::DIM),
+                )),
+            ])
+            .wrap(Wrap { trim: false }),
+            inner,
+        );
+        return;
+    };
+
+    let split = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(3), Constraint::Length(2)])
+        .split(inner);
+
+    let rows: Vec<Row<'_>> = report
+        .results
+        .iter()
+        .map(|r| {
+            let color = match r.status {
+                SweepStepStatus::Passed => palette::GREEN,
+                SweepStepStatus::Cancelled => palette::YELLOW,
+                _ => palette::RED,
+            };
+            Row::new(vec![
+                Cell::from(format!("{:+}", r.co_margin)).style(
+                    Style::default()
+                        .fg(palette::FG)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Cell::from(r.status.table_label(r.exit_code))
+                    .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
+                Cell::from(format_pair(
+                    r.avg_all_core_mhz,
+                    r.peak_all_core_mhz,
+                    0,
+                    "MHz",
+                ))
+                .style(Style::default().fg(palette::CYAN)),
+                Cell::from(format_pair(r.avg_temp_c, r.peak_temp_c, 1, "°C"))
+                    .style(Style::default().fg(palette::YELLOW)),
+                Cell::from(format_pair(r.avg_power_w, r.peak_power_w, 1, "W"))
+                    .style(Style::default().fg(palette::TEAL)),
+                Cell::from(format!(
+                    "CE+{} UE+{}",
+                    r.mce_delta_corrected, r.mce_delta_uncorrected
+                ))
+                .style(Style::default().fg(
+                    if r.mce_delta_corrected > 0 || r.mce_delta_uncorrected > 0 {
+                        palette::RED
+                    } else {
+                        palette::MUTED
+                    },
+                )),
+            ])
+        })
+        .collect();
+
+    let header = Row::new(vec![
+        "CO",
+        "Status",
+        "Avg/Peak MHz",
+        "Avg/Peak °C",
+        "Avg/Peak W",
+        "MCE Delta",
+    ])
+    .style(
+        Style::default()
+            .fg(palette::MUTED)
+            .add_modifier(Modifier::BOLD),
+    );
+    let widths = [
+        Constraint::Length(6),
+        Constraint::Length(14),
+        Constraint::Length(17),
+        Constraint::Length(15),
+        Constraint::Length(15),
+        Constraint::Min(11),
+    ];
+    let table = Table::new(rows, widths).header(header).column_spacing(1);
+    frame.render_widget(table, split[0]);
+
+    let deepest = report
+        .last_passed_co
+        .map(|c| format!("{c:+}"))
+        .unwrap_or_else(|| "none".into());
+    let restored = report
+        .restored_state
+        .as_deref()
+        .unwrap_or("pre-sweep state unchanged");
+    let summary = vec![
+        Line::from(vec![
+            Span::styled("Deepest PASS: ", Style::default().fg(palette::MUTED)),
+            Span::styled(
+                deepest,
+                Style::default()
+                    .fg(palette::GREEN)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(
+                    "  ·  {:.1}s total  ·  [e] Export Markdown",
+                    report.total_duration_secs
+                ),
+                Style::default().fg(palette::DIM),
+            ),
+        ]),
+        Line::from(Span::styled(
+            format!("Post-sweep: {restored}"),
+            Style::default().fg(palette::MUTED),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(summary), split[1]);
+}
+
+fn format_pair(avg: Option<f32>, peak: Option<f32>, decimals: usize, unit: &str) -> String {
+    match (avg, peak) {
+        (Some(a), Some(p)) => format!("{a:.decimals$}/{p:.decimals$} {unit}"),
+        (Some(a), None) => format!("{a:.decimals$} {unit}"),
+        (None, Some(p)) => format!("{p:.decimals$} {unit}"),
+        (None, None) => "—".into(),
+    }
+}

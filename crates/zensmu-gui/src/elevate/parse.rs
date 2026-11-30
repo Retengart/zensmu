@@ -1,6 +1,7 @@
 //! JSON and error output parsers for `zensmu` CLI responses.
 
 use super::protocol::{CliError, PersistActionOutput, ReportPayload, StatusPayload};
+use zensmu_core::bench::sweep::SweepReport;
 use zensmu_core::driver::DriverActionOutput;
 use zensmu_core::ops::co::{CoSnapshot, CoreCoMargin};
 use zensmu_core::ops::pbo::PboStatus;
@@ -416,6 +417,21 @@ pub fn parse_report_payload(json: &str) -> Result<ReportPayload, String> {
     }
 
     Err("Failed to decode diagnostic report from zensmu JSON output".into())
+}
+
+/// Parse a `SweepReport` from `zensmu sweep --yes --json` output.
+pub fn parse_sweep_report(json: &str) -> Result<SweepReport, String> {
+    let trimmed = json.trim();
+    if trimmed.is_empty() {
+        return Err("Empty JSON output from `zensmu sweep`".into());
+    }
+    let val: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|e| format!("Invalid sweep JSON from zensmu: {e}"))?;
+    if let Some(err) = extract_error_field(&val) {
+        return Err(err);
+    }
+    serde_json::from_value(val)
+        .map_err(|e| format!("Failed to decode undervolt sweep report from zensmu: {e}"))
 }
 
 fn extract_error_field(val: &serde_json::Value) -> Option<String> {

@@ -7,6 +7,7 @@
 
 mod actions;
 mod app;
+mod bench;
 mod format;
 mod history;
 mod input;
@@ -23,6 +24,7 @@ mod tests;
 use app::App;
 use crossterm::event::{self, Event};
 use render::draw_ui;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use terminal::{tty_io_err, TerminalGuard};
 
@@ -57,6 +59,7 @@ pub fn run_tui(
     let mut last_tick = Instant::now();
 
     loop {
+        app.drain_bench_events(transport, hw);
         guard
             .terminal
             .draw(|frame| draw_ui(frame, &app, hw))
@@ -82,6 +85,7 @@ pub fn run_tui(
         }
     }
 
+    app.bench.stop_flag.store(true, Ordering::Relaxed);
     if let Some(mut rec) = app.recorder.take() {
         let _ = rec.flush();
     }

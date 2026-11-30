@@ -525,3 +525,81 @@ fn report_cli_action_builds_expected_args_and_requires_privilege() {
         ]]
     );
 }
+
+#[test]
+fn sweep_cli_action_builds_builtin_and_custom_cmd_args() {
+    use zensmu_core::bench::BenchWorkload;
+
+    let builtin_dry = CliAction::Sweep {
+        steps: vec![0, -10, -20],
+        duration_secs: 30,
+        workload: BenchWorkload::FloatingPoint,
+        cooldown_secs: 5,
+        keep_last_passed: false,
+        allow_extreme: false,
+        custom_cmd: None,
+        dry_run: true,
+    };
+    assert!(builtin_dry.is_dry_run());
+    assert!(!builtin_dry.requires_privilege());
+    assert_eq!(
+        builtin_dry.to_arg_batches(),
+        vec![vec![
+            "sweep",
+            "--steps=0,-10,-20",
+            "--workload",
+            "fp",
+            "--duration",
+            "30s",
+            "--cooldown",
+            "5s",
+            "--dry-run",
+            "--json",
+        ]]
+    );
+
+    let live = builtin_dry.into_live();
+    assert!(!live.is_dry_run());
+    assert!(live.requires_privilege());
+    assert_eq!(
+        live.to_arg_batches(),
+        vec![vec![
+            "sweep",
+            "--steps=0,-10,-20",
+            "--workload",
+            "fp",
+            "--duration",
+            "30s",
+            "--cooldown",
+            "5s",
+            "--yes",
+            "--json",
+        ]]
+    );
+
+    let custom_live = CliAction::Sweep {
+        steps: vec![0, -35],
+        duration_secs: 60,
+        workload: BenchWorkload::Mixed,
+        cooldown_secs: 0,
+        keep_last_passed: true,
+        allow_extreme: true,
+        custom_cmd: Some("  stress-ng --cpu 0 -t 20s  ".into()),
+        dry_run: false,
+    };
+    assert_eq!(
+        custom_live.to_arg_batches(),
+        vec![vec![
+            "sweep",
+            "--steps=0,-35",
+            "--cmd",
+            "stress-ng --cpu 0 -t 20s",
+            "--cooldown",
+            "0s",
+            "--keep-last-passed",
+            "--allow-extreme",
+            "--yes",
+            "--json",
+        ]]
+    );
+}

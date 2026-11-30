@@ -23,7 +23,7 @@ pub use action::{
 pub use parse::{
     parse_clear_guard_output, parse_cli_error, parse_co_snapshot, parse_pbo_status,
     parse_persist_action_output, parse_planned_ops, parse_report_payload, parse_shaper_state,
-    parse_status_payload,
+    parse_status_payload, parse_sweep_report,
 };
 #[cfg(test)]
 pub use protocol::{

@@ -8,7 +8,7 @@ use crate::elevate::CliAction;
 use crate::views::theme::*;
 use crate::views::widgets::{
     compact_cpu_label, cta_button, format_duration_mmss, format_interval_label,
-    format_record_format_short, muted_pill, panel_frame, split_or_wrap_row, tinted_pill,
+    format_record_format_short, indicator_icon, panel_frame, split_or_wrap_row, tinted_pill,
     RECORDER_NO_HW_TOOLTIP, REPORT_GITHUB_TOOLTIP,
 };
 use eframe::egui::{self, RichText, Stroke};
@@ -92,7 +92,7 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                     };
                     if ui
                         .add_enabled(has_hw, egui::Button::new(pause_label))
-                        .on_hover_text("Pause or resume live PM table telemetry polling")
+                        .on_hover_text("Pause or resume live PM table telemetry polling (Ctrl+P)")
                         .clicked()
                     {
                         app.set_telemetry_paused(!app.telemetry_paused);
@@ -210,11 +210,7 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                     .on_hover_text(boot_hover)
                     .clicked()
                 {
-                    app.active_tab = Tab::ProfilesSafety;
-                    app.refresh_safety_files();
-                    app.refresh_persist_status();
-                    app.refresh_record_daemon_status();
-                    app.refresh_exporter_daemon_status();
+                    app.select_tab(Tab::ProfilesSafety);
                 }
 
                 let (guard_text, guard_fg, guard_bg, guard_stroke, guard_hover) =
@@ -247,29 +243,13 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                     .on_hover_text(guard_hover)
                     .clicked()
                 {
-                    app.active_tab = Tab::ProfilesSafety;
-                    app.refresh_safety_files();
-                    app.refresh_persist_status();
-                    app.refresh_record_daemon_status();
-                    app.refresh_exporter_daemon_status();
-                }
-
-                if let Some(hw) = &app.hw {
-                    muted_pill(
-                        ui,
-                        &format!(
-                            "{} · {}C/{}T",
-                            hw.codename.slug(),
-                            hw.topology.physical_cores,
-                            hw.topology.logical_cpus
-                        ),
-                    );
+                    app.select_tab(Tab::ProfilesSafety);
                 }
 
                 if app.recorder.is_recording() {
                     let elapsed = format_duration_mmss(app.recorder.elapsed_secs());
                     let sample_count = app.recorder.live_samples();
-                    let label = format!("■ Stop REC {elapsed} ({sample_count})");
+                    let label = format!("Stop REC {elapsed} ({sample_count})");
                     let hover = app
                         .recorder
                         .active_path()
@@ -281,17 +261,21 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                             )
                         })
                         .unwrap_or_else(|| "Stop active telemetry recording and flush to disk.".into());
-                    if ui
-                        .add(
-                            cta_button(label, CTA_CRIMSON)
-                                .small()
-                                .corner_radius(egui::CornerRadius::same(12)),
-                        )
-                        .on_hover_text(hover)
-                        .clicked()
-                    {
-                        app.toggle_recording();
-                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        indicator_icon(ui, ACCENT_CRIMSON, false);
+                        if ui
+                            .add(
+                                cta_button(label, CTA_CRIMSON)
+                                    .small()
+                                    .corner_radius(egui::CornerRadius::same(12)),
+                            )
+                            .on_hover_text(hover)
+                            .clicked()
+                        {
+                            app.toggle_recording();
+                        }
+                    });
                 } else {
                     let hover = if has_hw {
                         format!(
@@ -305,7 +289,7 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                         .add_enabled(
                             has_hw,
                             egui::Button::new(
-                                RichText::new("● Record")
+                                RichText::new("• Record")
                                     .small()
                                     .strong()
                                     .color(ACCENT_CRIMSON),

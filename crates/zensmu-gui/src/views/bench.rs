@@ -212,7 +212,7 @@ pub(super) fn render_core_cycler_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &eg
         if let Some(err) = &app.bench.error {
             ui.add_space(6.0);
             ui.label(
-                RichText::new(format!("✗ {err}"))
+                RichText::new(format!("Error: {err}"))
                     .small()
                     .color(ACCENT_CRIMSON),
             );

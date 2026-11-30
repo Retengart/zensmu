@@ -311,3 +311,46 @@ fn parse_cli_error_detects_hardware_clamped_and_extracts_caps() {
         CliError::Generic(msg) if msg == "SMU rejected 0x07"
     ));
 }
+
+#[test]
+fn parse_sweep_report_decodes_passed_failed_and_error_json() {
+    use zensmu_core::bench::sweep::{SweepReport, SweepStepResult, SweepStepStatus};
+
+    let report = SweepReport {
+        cpu_brand: Some("AMD Ryzen 7 9700X".into()),
+        codename: "granite-ridge".into(),
+        workload_label: "built-in all-core mixed (30s, 16 thread(s))".into(),
+        total_duration_secs: 42.5,
+        passed: false,
+        cancelled: false,
+        dmesg_readable: true,
+        last_passed_co: Some(-15),
+        restored_state: Some("restored pre-sweep SMU snapshot (1 op(s))".into()),
+        results: vec![SweepStepResult {
+            step_index: 1,
+            co_margin: -15,
+            status: SweepStepStatus::Passed,
+            exit_code: None,
+            duration_secs: 30.0,
+            iterations: Some(800),
+            peak_temp_c: Some(74.0),
+            avg_temp_c: Some(71.5),
+            peak_all_core_mhz: Some(5300.0),
+            avg_all_core_mhz: Some(5220.0),
+            peak_power_w: Some(88.0),
+            avg_power_w: Some(86.0),
+            mce_delta_corrected: 0,
+            mce_delta_uncorrected: 0,
+            new_mce_lines: Vec::new(),
+            error: None,
+        }],
+    };
+    let json = serde_json::to_string(&report).unwrap();
+    let decoded = parse_sweep_report(&json).unwrap();
+    assert_eq!(decoded, report);
+
+    let err_json = r#"{"ok":false,"error":"CO step out of bounds"}"#;
+    assert!(parse_sweep_report(err_json)
+        .unwrap_err()
+        .contains("CO step out of bounds"));
+}

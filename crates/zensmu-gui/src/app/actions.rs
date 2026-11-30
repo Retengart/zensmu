@@ -492,6 +492,47 @@ impl ZensmuApp {
                     );
                     self.probe_hardware(ctx);
                 }
+                ElevatedResult::SweepFinished(report) => {
+                    let (level, summary) = if report.cancelled {
+                        (
+                            ToastLevel::Warning,
+                            format!(
+                                "Undervolt sweep cancelled ({} step(s) recorded).",
+                                report.results.len()
+                            ),
+                        )
+                    } else if report.passed {
+                        let deepest = report
+                            .last_passed_co
+                            .map(|c| format!("deepest passing CO {c:+}"))
+                            .unwrap_or_else(|| "all steps passed".into());
+                        (
+                            ToastLevel::Success,
+                            format!(
+                                "Undervolt sweep PASSED ({} step(s), {deepest}).",
+                                report.results.len()
+                            ),
+                        )
+                    } else {
+                        let deepest = report
+                            .last_passed_co
+                            .map(|c| format!("last passing CO {c:+}"))
+                            .unwrap_or_else(|| "no passing step".into());
+                        (
+                            ToastLevel::Warning,
+                            format!(
+                                "Undervolt sweep stopped on first issue ({} step(s), {deepest}).",
+                                report.results.len()
+                            ),
+                        )
+                    };
+                    self.sweep.error = None;
+                    self.sweep.last_report = Some(*report);
+                    self.refresh_safety_files();
+                    self.set_toast(level, summary);
+                    self.suppress_next_status_toast = true;
+                    self.dispatch_cli(CliAction::Status, ctx);
+                }
                 ElevatedResult::HardwareClamped { message, caps } => {
                     self.cleanup_staging_persist();
                     self.cleanup_staging_profile();

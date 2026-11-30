@@ -48,9 +48,10 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
 
         ui.horizontal_wrapped(|ui| {
             ui.label("Path:");
+            let path_w = (ui.available_width() - 260.0).clamp(180.0, 400.0);
             ui.add(
                 egui::TextEdit::singleline(&mut app.profile_editor.path)
-                    .desired_width(400.0)
+                    .desired_width(path_w)
                     .hint_text("/etc/zensmu/active.toml"),
             );
             if ui.button("Load TOML").clicked() {
@@ -90,8 +91,8 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
         if let Some(res) = &app.profile_editor.validation {
             ui.add_space(4.0);
             match res {
-                Ok(ok) => ui.label(RichText::new(format!("✓ {ok}")).color(ACCENT_EMERALD)),
-                Err(err) => ui.label(RichText::new(format!("✗ {err}")).color(ACCENT_CRIMSON)),
+                Ok(ok) => ui.label(RichText::new(format!("OK: {ok}")).color(ACCENT_EMERALD)),
+                Err(err) => ui.label(RichText::new(format!("Error: {err}")).color(ACCENT_CRIMSON)),
             };
         }
 
@@ -132,9 +133,9 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
 
     ui.add_space(12.0);
 
-    // Rollback, Reset & Driver Safety Card
-    ui.columns(2, |cols| {
-        card_frame().show(&mut cols[0], |ui| {
+    // Rollback, Reset & Driver Safety Card (2 columns wide, stacked when narrow/zoomed)
+    let render_rollback_card = |app: &mut ZensmuApp, ui: &mut Ui| {
+        card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("Rollback & Boot Baseline").strong());
             ui.add_space(6.0);
@@ -216,8 +217,10 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
                 );
             }
         });
+    };
 
-        card_frame().show(&mut cols[1], |ui| {
+    let render_driver_safety_card = |app: &ZensmuApp, ui: &mut Ui| {
+        card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("Driver Safety & Mitigation Status").strong());
             ui.add_space(6.0);
@@ -240,12 +243,18 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
                         ui.label(RichText::new(&hw.driver.drv_version).small().monospace());
                         ui.end_row();
 
-                        ui.label(RichText::new("smu.c:213 false-OK").small().color(TEXT_MUTED));
+                        ui.label(
+                            RichText::new("smu.c:213 false-OK")
+                                .small()
+                                .color(TEXT_MUTED),
+                        );
                         if affected {
                             ui.label(
-                                RichText::new("Affected version — MITIGATED via SMN RSP + readback")
-                                    .small()
-                                    .color(ACCENT_EMERALD),
+                                RichText::new(
+                                    "Affected version — MITIGATED via SMN RSP + readback",
+                                )
+                                .small()
+                                .color(ACCENT_EMERALD),
                             );
                         } else {
                             ui.label(
@@ -302,5 +311,16 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
                 );
             }
         });
-    });
+    };
+
+    if ui.available_width() >= 720.0 {
+        ui.columns(2, |cols| {
+            render_rollback_card(app, &mut cols[0]);
+            render_driver_safety_card(app, &mut cols[1]);
+        });
+    } else {
+        render_rollback_card(app, ui);
+        ui.add_space(12.0);
+        render_driver_safety_card(app, ui);
+    }
 }

@@ -377,6 +377,7 @@ impl ZensmuApp {
     pub fn set_poll_interval_ms(&mut self, ms: u64) {
         self.poll_interval_ms = ms;
         self.telemetry_interval_flag.store(ms, Ordering::Relaxed);
+        self.save_prefs();
     }
 
     pub(super) fn drain_telemetry(&mut self) {

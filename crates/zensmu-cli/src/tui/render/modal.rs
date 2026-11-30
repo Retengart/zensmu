@@ -254,8 +254,8 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect) {
                 .add_modifier(Modifier::BOLD),
         )),
         help_entry(
-            "1 / 2 / 3 / 4",
-            "Switch to Overview, Clocks & Volts, CO & Shaper, or Tune",
+            "1 / 2 / 3 / 4 / 5",
+            "Switch to Overview, Clocks & Volts, CO & Shaper, Tune, or Test & Sweep",
         ),
         help_entry("t", "Jump straight to [4:Tune] from any tab"),
         help_entry("Tab / Shift+Tab", "Cycle forward / backward through views"),
@@ -313,6 +313,30 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect) {
             "Toggle Service: enable or disable zensmu-apply.service",
         ),
         help_entry("C", "Clear tripped boot-loop crash guard sentinel"),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Stability Testing & Undervolt Sweep ([5:Test & Sweep])",
+            Style::default()
+                .fg(palette::TEAL)
+                .add_modifier(Modifier::BOLD),
+        )),
+        help_entry(
+            "m",
+            "Toggle Core-Cycler (unpriv) vs Undervolt Sweep (fail-fast)",
+        ),
+        help_entry(
+            "g / Enter",
+            "Start Core-Cycler or preview & run Undervolt Sweep",
+        ),
+        help_entry("s / Esc", "Stop active test or sweep cleanly"),
+        help_entry(
+            "c / d / n / v",
+            "Cycle workload, duration, passes/cooldown, preset/stop-on-err",
+        ),
+        help_entry(
+            "k / e",
+            "Toggle keep deepest passing CO / export Markdown report",
+        ),
         Line::from(""),
         Line::from(Span::styled(
             "Safety & Privileges",

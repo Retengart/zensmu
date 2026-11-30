@@ -3,6 +3,7 @@
 mod actions;
 mod helpers;
 mod polling;
+pub mod prefs;
 mod state;
 mod tuning;
 
@@ -13,9 +14,10 @@ pub use helpers::{
     clamp_ui_zoom, configure_dark_cockpit_theme, error_message_suggests_report,
     format_board_summary, open_url_in_browser,
 };
+pub use prefs::GuiPrefs;
 pub use state::{
     BenchUiState, DryRunModal, PersistConfirmModal, PersistConfirmTarget, ProfileEditorState,
-    RecorderUiState, ReportModalState, StatusToast, Tab, TelemetrySample, ToastLevel,
+    RecorderUiState, ReportModalState, StatusToast, SweepUiState, Tab, TelemetrySample, ToastLevel,
     POLL_INTERVAL_OPTIONS_MS, TELEMETRY_RING_CAPACITY, UI_ZOOM_DEFAULT, UI_ZOOM_MAX, UI_ZOOM_MIN,
     UI_ZOOM_STEP,
 };
@@ -59,6 +61,8 @@ pub struct ZensmuApp {
     suppress_next_status_toast: bool,
     pub active_tab: Tab,
     pub ui_zoom: f32,
+    pub sidebar_width: Option<f32>,
+    persist_prefs: bool,
 
     // Live unprivileged telemetry
     pub samples: VecDeque<TelemetrySample>,
@@ -86,10 +90,11 @@ pub struct ZensmuApp {
     pub apu_editor: ApuEditorState,
     pub profile_editor: ProfileEditorState,
 
-    // Unprivileged telemetry recording, Prometheus exporter & Core-Cycler tester
+    // Unprivileged telemetry recording, Prometheus exporter, Core-Cycler & Undervolt Sweep
     pub recorder: RecorderUiState,
     pub exporter_status: ExporterServiceStatus,
     pub bench: BenchUiState,
+    pub sweep: SweepUiState,
 
     // Unprivileged boot/resume persistence status & confirmation modal
     pub persist_status: PersistStatus,
@@ -110,6 +115,7 @@ impl ZensmuApp {
 
         let is_root = is_running_as_root();
         let runner = CommandRunner::new(is_root);
+        let prefs = GuiPrefs::load_default();
 
         let mut app = Self {
             is_root,
@@ -124,19 +130,21 @@ impl ZensmuApp {
             board_caps: BTreeMap::new(),
             clamp_warning: None,
             suppress_next_status_toast: false,
-            active_tab: Tab::Dashboard,
-            ui_zoom: UI_ZOOM_DEFAULT,
+            active_tab: prefs.active_tab,
+            ui_zoom: prefs.ui_zoom,
+            sidebar_width: prefs.sidebar_width,
+            persist_prefs: true,
             samples: VecDeque::with_capacity(TELEMETRY_RING_CAPACITY),
             latest_telemetry: None,
             telemetry_error: None,
             telemetry_error_suggests_report: false,
             telemetry_error_hint: None,
-            poll_interval_ms: 500,
+            poll_interval_ms: prefs.poll_interval_ms,
             telemetry_paused: false,
             telemetry_rx: None,
             telemetry_stop: Arc::new(AtomicBool::new(false)),
             telemetry_pause_flag: Arc::new(AtomicBool::new(false)),
-            telemetry_interval_flag: Arc::new(AtomicU64::new(500)),
+            telemetry_interval_flag: Arc::new(AtomicU64::new(prefs.poll_interval_ms)),
             start_time: Instant::now(),
             co_snapshot: None,
             shaper_state: None,
@@ -149,6 +157,7 @@ impl ZensmuApp {
             recorder: RecorderUiState::with_detected_daemon_status(),
             exporter_status: read_exporter_service_status(),
             bench: BenchUiState::default(),
+            sweep: SweepUiState::default(),
             persist_status: read_persist_status(&PersistPaths::default(), None, None),
             persist_confirm: None,
             staging_persist_path: None,
@@ -166,11 +175,55 @@ impl ZensmuApp {
         app
     }
 
+    /// Snapshot current persistent GUI preferences.
+    pub fn current_prefs(&self) -> GuiPrefs {
+        GuiPrefs {
+            ui_zoom: self.ui_zoom,
+            poll_interval_ms: self.poll_interval_ms,
+            sidebar_width: self.sidebar_width,
+            active_tab: self.active_tab,
+        }
+    }
+
+    /// Persist GUI preferences to `~/.config/zensmu/gui.toml` when persistence is enabled.
+    pub fn save_prefs(&self) {
+        if !self.persist_prefs {
+            return;
+        }
+        if let Some(path) = GuiPrefs::default_path() {
+            let _ = self.current_prefs().save_to(&path);
+        }
+    }
+
+    /// Switch active navigation tab, refreshing safety/daemon state for Profiles & Safety.
+    pub fn select_tab(&mut self, tab: Tab) {
+        self.active_tab = tab;
+        if tab == Tab::ProfilesSafety {
+            self.refresh_safety_files();
+            self.refresh_persist_status();
+            self.refresh_record_daemon_status();
+            self.refresh_exporter_daemon_status();
+        }
+        self.save_prefs();
+    }
+
+    /// Record a user-chosen sidebar width and persist preferences.
+    pub fn set_sidebar_width(&mut self, width: f32) {
+        if width.is_finite() {
+            self.sidebar_width = Some(width.clamp(210.0, 340.0));
+            self.save_prefs();
+        }
+    }
+
     /// Set the interactive UI zoom factor (clamped to `0.85..=1.60`) and apply it to `egui`.
     pub fn set_ui_zoom(&mut self, zoom: f32, ctx: &egui::Context) {
         let clamped = clamp_ui_zoom(zoom);
+        let changed = (self.ui_zoom - clamped).abs() > 0.0001;
         self.ui_zoom = clamped;
         ctx.set_zoom_factor(clamped);
+        if changed {
+            self.save_prefs();
+        }
     }
 
     /// Adjust the interactive UI zoom factor by `delta` (e.g. `±UI_ZOOM_STEP`).
@@ -178,10 +231,13 @@ impl ZensmuApp {
         self.set_ui_zoom(self.ui_zoom + delta, ctx);
     }
 
-    /// Handle global keyboard zoom shortcuts (`Ctrl +`/`=`, `Ctrl -`, `Ctrl 0`).
-    fn handle_zoom_shortcuts(&mut self, ctx: &egui::Context) {
+    /// Handle global keyboard shortcuts (`Ctrl +`/`=`, `Ctrl -`, `Ctrl 0`, `Ctrl 1..5`, `Ctrl P`).
+    fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
         let mut delta = 0.0_f32;
         let mut reset = false;
+        let mut target_tab: Option<Tab> = None;
+        let mut toggle_pause = false;
+        let allow_nav_shortcuts = !ctx.wants_keyboard_input();
 
         ctx.input_mut(|i| {
             let cmd = egui::Modifiers::COMMAND;
@@ -200,12 +256,35 @@ impl ZensmuApp {
             if i.consume_key(cmd, egui::Key::Num0) {
                 reset = true;
             }
+
+            if allow_nav_shortcuts {
+                if i.consume_key(cmd, egui::Key::Num1) {
+                    target_tab = Some(Tab::Dashboard);
+                } else if i.consume_key(cmd, egui::Key::Num2) {
+                    target_tab = Some(Tab::CurveOptimizer);
+                } else if i.consume_key(cmd, egui::Key::Num3) {
+                    target_tab = Some(Tab::CurveShaper);
+                } else if i.consume_key(cmd, egui::Key::Num4) {
+                    target_tab = Some(Tab::PboLimits);
+                } else if i.consume_key(cmd, egui::Key::Num5) {
+                    target_tab = Some(Tab::ProfilesSafety);
+                }
+                if i.consume_key(cmd, egui::Key::P) {
+                    toggle_pause = true;
+                }
+            }
         });
 
         if reset {
             self.set_ui_zoom(UI_ZOOM_DEFAULT, ctx);
         } else if delta != 0.0 {
             self.adjust_ui_zoom(delta, ctx);
+        }
+        if let Some(tab) = target_tab {
+            self.select_tab(tab);
+        }
+        if toggle_pause && self.hw.is_some() {
+            self.set_telemetry_paused(!self.telemetry_paused);
         }
     }
 
@@ -225,6 +304,13 @@ impl ZensmuApp {
                 self.apu_editor.clear_dirty();
                 if self.profile_editor.toml_text.is_empty() {
                     self.profile_editor.toml_text = default_profile_template(&hw);
+                }
+                if self.sweep.steps_input.trim().is_empty() {
+                    self.sweep.steps_input = zensmu_core::bench::sweep::default_co_steps(&hw)
+                        .into_iter()
+                        .map(|s| s.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
                 }
                 self.hw_error = None;
                 self.hw_error_suggests_report = false;
@@ -272,21 +358,11 @@ impl ZensmuApp {
         self.profile_editor.has_boot_baseline = store.boot_baseline_path().exists();
         self.profile_editor.has_last_state = store.last_state_path().exists();
     }
-}
 
-impl Drop for ZensmuApp {
-    fn drop(&mut self) {
-        let _ = self.recorder.stop();
-        self.telemetry_stop.store(true, Ordering::Relaxed);
-        self.bench.stop_flag.store(true, Ordering::Relaxed);
-        self.cleanup_staging_persist();
-        self.cleanup_staging_profile();
-    }
-}
-
-impl eframe::App for ZensmuApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.handle_zoom_shortcuts(ctx);
+    /// Render one full application frame into `ctx` (shared by `eframe::App::update` and
+    /// headless `egui::Context` layout regression tests).
+    pub(crate) fn render_ui(&mut self, ctx: &egui::Context) {
+        self.handle_keyboard_shortcuts(ctx);
         self.drain_telemetry();
         self.drain_bench();
         self.drain_cli_results(ctx);
@@ -325,5 +401,137 @@ impl eframe::App for ZensmuApp {
         views::render_dry_run_modal(self, ctx);
         views::render_persist_confirm_modal(self, ctx);
         views::render_report_modal(self, ctx);
+    }
+
+    /// Construct a deterministic `ZensmuApp` for headless layout tests without spawning
+    /// background sysfs threads or touching host hardware.
+    #[cfg(test)]
+    pub(crate) fn new_for_test(
+        hw: Option<HardwareContext>,
+        latest_telemetry: Option<TelemetrySnapshot>,
+    ) -> Self {
+        let mut co_editor = CoEditorState::default();
+        if let Some(ref h) = hw {
+            co_editor.per_core = vec![0; h.topology.physical_cores];
+        }
+        let mut samples = VecDeque::with_capacity(TELEMETRY_RING_CAPACITY);
+        if let Some(ref snap) = latest_telemetry {
+            for i in 0..4 {
+                samples.push_back(TelemetrySample {
+                    elapsed_s: i as f64 * 0.5,
+                    snapshot: snap.clone(),
+                });
+            }
+        }
+        let hw_loaded = hw.is_some();
+        let hw_drv_version = hw.as_ref().map(|h| h.driver.drv_version.clone());
+        Self {
+            is_root: false,
+            hw,
+            hw_error: None,
+            hw_error_suggests_report: false,
+            hw_error_hint: None,
+            driver_status: DriverStatus {
+                sysfs_path: zensmu_core::transport::sysfs::DEFAULT_SYSFS_PATH.into(),
+                loaded: hw_loaded,
+                drv_version: hw_drv_version,
+                module_installed: hw_loaded,
+                module_path: None,
+                dkms_installed: false,
+                dkms_status: None,
+                bundled_dkms_available: true,
+                zensmu_managed_dkms: false,
+                kernel_headers_installed: true,
+                autoload_configured: false,
+                kernel_release: "7.3.6-3-cachyos".into(),
+                distro_family: zensmu_core::driver::DistroFamily::Arch,
+                distro_name: "CachyOS".into(),
+                summary: "test".into(),
+                recommended_command: "sudo zensmu driver install".into(),
+                manual_commands: Vec::new(),
+                secure_boot: zensmu_core::driver::SecureBootStatus::default(),
+            },
+            board_info: SystemBoardInfo::default(),
+            board_caps: BTreeMap::new(),
+            clamp_warning: None,
+            suppress_next_status_toast: false,
+            active_tab: Tab::Dashboard,
+            ui_zoom: UI_ZOOM_DEFAULT,
+            sidebar_width: None,
+            persist_prefs: false,
+            samples,
+            latest_telemetry,
+            telemetry_error: None,
+            telemetry_error_suggests_report: false,
+            telemetry_error_hint: None,
+            poll_interval_ms: 500,
+            telemetry_paused: false,
+            telemetry_rx: None,
+            telemetry_stop: Arc::new(AtomicBool::new(false)),
+            telemetry_pause_flag: Arc::new(AtomicBool::new(false)),
+            telemetry_interval_flag: Arc::new(AtomicU64::new(500)),
+            start_time: Instant::now(),
+            co_snapshot: None,
+            shaper_state: None,
+            pbo_status: None,
+            co_editor,
+            shaper_editor: ShaperEditorState::default(),
+            pbo_editor: PboEditorState::default(),
+            apu_editor: ApuEditorState::default(),
+            profile_editor: ProfileEditorState::default(),
+            recorder: RecorderUiState::default(),
+            exporter_status: ExporterServiceStatus {
+                service_name: zensmu_core::metrics::USER_EXPORTER_SERVICE_NAME.into(),
+                installed: true,
+                enabled: false,
+                active: false,
+                state: "disabled".into(),
+                endpoint: format!(
+                    "http://{}/metrics",
+                    zensmu_core::metrics::DEFAULT_METRICS_LISTEN
+                ),
+            },
+            bench: BenchUiState::default(),
+            sweep: SweepUiState::default(),
+            persist_status: PersistStatus {
+                active_profile_path: zensmu_core::safety::persist::DEFAULT_ACTIVE_PROFILE_PATH
+                    .into(),
+                active_profile_exists: false,
+                active_profile_valid: None,
+                active_profile_error: None,
+                active_profile_codename: None,
+                modules_load_configured: true,
+                service_name: zensmu_core::safety::persist::DEFAULT_SERVICE_NAME.into(),
+                service_installed: true,
+                service_enabled: false,
+                service_state: "disabled".into(),
+                resume_hook_installed: true,
+                boot_guard_tripped: false,
+            },
+            persist_confirm: None,
+            staging_persist_path: None,
+            staging_profile_path: None,
+            pending_modal: None,
+            report_modal: ReportModalState::default(),
+            runner: CommandRunner::new(false),
+            toast: None,
+        }
+    }
+}
+
+impl Drop for ZensmuApp {
+    fn drop(&mut self) {
+        self.save_prefs();
+        let _ = self.recorder.stop();
+        self.telemetry_stop.store(true, Ordering::Relaxed);
+        self.bench.stop_flag.store(true, Ordering::Relaxed);
+        self.cleanup_staging_persist();
+        self.cleanup_staging_profile();
+    }
+}
+
+impl eframe::App for ZensmuApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.render_ui(ctx);
     }
 }

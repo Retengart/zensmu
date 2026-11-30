@@ -16,10 +16,15 @@ pub fn render_persist_confirm_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
     let mut close_modal = false;
     let mut confirmed_target: Option<PersistConfirmTarget> = None;
 
+    let max_w = (ctx.screen_rect().width() - 32.0).max(320.0);
+    let max_h = (ctx.screen_rect().height() - 32.0).max(260.0);
+
     egui::Window::new(format!("Confirm System Change — {}", modal.title))
         .collapsible(false)
         .resizable(false)
-        .default_width(560.0)
+        .default_width(560.0_f32.min(max_w))
+        .max_width(max_w)
+        .max_height(max_h)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             ui.label(&modal.summary);
@@ -106,10 +111,15 @@ pub fn render_dry_run_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
     let mut close_modal = false;
     let mut confirm_action: Option<CliAction> = None;
 
+    let max_w = (ctx.screen_rect().width() - 32.0).max(320.0);
+    let max_h = (ctx.screen_rect().height() - 32.0).max(260.0);
+
     egui::Window::new(format!("Dry-Run Confirmation — {}", modal.title))
         .collapsible(false)
         .resizable(true)
-        .default_width(860.0)
+        .default_width(860.0_f32.min(max_w))
+        .max_width(max_w)
+        .max_height(max_h)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             ui.label(
@@ -253,10 +263,15 @@ pub fn render_report_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
     let mut save_clicked = false;
     let busy = app.runner.is_busy();
 
+    let max_w = (ctx.screen_rect().width() - 32.0).max(320.0);
+    let max_h = (ctx.screen_rect().height() - 32.0).max(260.0);
+
     egui::Window::new("CPU Support / GitHub Issue Report")
         .collapsible(false)
         .resizable(true)
-        .default_width(760.0)
+        .default_width(760.0_f32.min(max_w))
+        .max_width(max_w)
+        .max_height(max_h)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(
             egui::Frame::window(&ctx.style())

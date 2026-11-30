@@ -101,6 +101,10 @@ impl App {
                 self.active_tab = ViewTab::Tune;
                 self.clamp_tune_selection(hw);
             }
+            KeyCode::Char('5') => {
+                self.show_help = false;
+                self.active_tab = ViewTab::TestSweep;
+            }
             KeyCode::Char('p') | KeyCode::Char(' ') => self.toggle_pause(),
             KeyCode::Char('w') => self.toggle_recording(hw),
             KeyCode::Char('W') => self.cycle_record_format(),
@@ -226,6 +230,8 @@ impl App {
 
         if self.active_tab == ViewTab::Tune {
             self.handle_tune_key(key, transport, hw);
+        } else if self.active_tab == ViewTab::TestSweep {
+            self.handle_bench_key(key.code, transport, hw);
         } else {
             self.handle_non_tune_key(key.code, transport, hw);
         }

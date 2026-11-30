@@ -1,11 +1,15 @@
 //! Core UI state structs, modal payloads, recorder state, and bench state.
 
 use crate::elevate::{CliAction, ReportPayload};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Instant;
+use zensmu_core::bench::sweep::{
+    SweepReport, DEFAULT_SWEEP_COOLDOWN_SECS, DEFAULT_SWEEP_DURATION_SECS,
+};
 use zensmu_core::bench::{BenchProgress, BenchReport, BenchWorkload};
 use zensmu_core::config::profile::ProfileDiffEntry;
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
@@ -30,8 +34,10 @@ pub const UI_ZOOM_MAX: f32 = 1.60;
 pub const UI_ZOOM_STEP: f32 = 0.10;
 
 /// Main navigation tabs in the left sidebar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Tab {
+    #[default]
     Dashboard,
     CurveOptimizer,
     CurveShaper,
@@ -312,6 +318,38 @@ impl Default for BenchUiState {
             error: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
             rx: None,
+        }
+    }
+}
+
+/// Interactive Curve Optimizer undervolt sweep UI state (`zensmu sweep`).
+#[derive(Debug, Clone)]
+pub struct SweepUiState {
+    pub steps_input: String,
+    pub duration_secs: u64,
+    pub workload: BenchWorkload,
+    pub cooldown_secs: u64,
+    pub use_custom_cmd: bool,
+    pub custom_cmd: String,
+    pub keep_last_passed: bool,
+    pub allow_extreme: bool,
+    pub last_report: Option<SweepReport>,
+    pub error: Option<String>,
+}
+
+impl Default for SweepUiState {
+    fn default() -> Self {
+        Self {
+            steps_input: "0,-10,-15,-20,-25,-30".into(),
+            duration_secs: DEFAULT_SWEEP_DURATION_SECS,
+            workload: BenchWorkload::Mixed,
+            cooldown_secs: DEFAULT_SWEEP_COOLDOWN_SECS,
+            use_custom_cmd: false,
+            custom_cmd: String::new(),
+            keep_last_passed: false,
+            allow_extreme: false,
+            last_report: None,
+            error: None,
         }
     }
 }

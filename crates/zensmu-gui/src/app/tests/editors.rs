@@ -477,3 +477,54 @@ fn bench_ui_state_defaults_match_spec() {
     assert!(!state.stop_flag.load(Ordering::Relaxed));
     assert!(state.rx.is_none());
 }
+
+#[test]
+fn sweep_ui_state_defaults_match_spec() {
+    let state = SweepUiState::default();
+    assert_eq!(state.steps_input, "0,-10,-15,-20,-25,-30");
+    assert_eq!(state.duration_secs, 30);
+    assert_eq!(state.cooldown_secs, 3);
+    assert_eq!(state.workload, BenchWorkload::Mixed);
+    assert!(!state.use_custom_cmd);
+    assert!(state.custom_cmd.is_empty());
+    assert!(!state.keep_last_passed);
+    assert!(!state.allow_extreme);
+    assert!(state.last_report.is_none());
+    assert!(state.error.is_none());
+}
+
+#[test]
+fn gui_prefs_roundtrip_sanitization_and_corrupt_fallback() {
+    let dir = std::env::temp_dir().join(format!("zensmu-gui-prefs-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let path = dir.join("nested/gui.toml");
+
+    let saved = GuiPrefs {
+        ui_zoom: 1.25,
+        poll_interval_ms: 1000,
+        sidebar_width: Some(296.0),
+        active_tab: Tab::CurveOptimizer,
+    };
+    saved.save_to(&path).unwrap();
+    let loaded = GuiPrefs::load_from(&path);
+    assert_eq!(loaded, saved);
+
+    // Out-of-bounds and non-finite values are clamped/reset safely.
+    let dirty = GuiPrefs {
+        ui_zoom: f32::NAN,
+        poll_interval_ms: 999_999,
+        sidebar_width: Some(9999.0),
+        active_tab: Tab::PboLimits,
+    }
+    .sanitized();
+    assert_eq!(dirty.ui_zoom, UI_ZOOM_DEFAULT);
+    assert_eq!(dirty.poll_interval_ms, 500);
+    assert_eq!(dirty.sidebar_width, Some(340.0));
+    assert_eq!(dirty.active_tab, Tab::PboLimits);
+
+    // Corrupt TOML falls back cleanly to defaults without panicking.
+    fs::write(&path, "not valid toml = [[[").unwrap();
+    assert_eq!(GuiPrefs::load_from(&path), GuiPrefs::default());
+
+    let _ = fs::remove_dir_all(&dir);
+}

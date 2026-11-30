@@ -1,6 +1,7 @@
 //! Structured CLI action definitions and argument batch builders.
 
 use std::path::PathBuf;
+use zensmu_core::bench::BenchWorkload;
 use zensmu_core::driver::DriverInstallMethod;
 use zensmu_core::ops::apu::ApuSetRequest;
 use zensmu_core::ops::pbo::PboSetRequest;
@@ -107,6 +108,17 @@ pub enum CliAction {
     Report {
         raw_pm_table: bool,
         note: Option<String>,
+    },
+    /// `zensmu sweep --steps=... ... --json`
+    Sweep {
+        steps: Vec<i32>,
+        duration_secs: u64,
+        workload: BenchWorkload,
+        cooldown_secs: u64,
+        keep_last_passed: bool,
+        allow_extreme: bool,
+        custom_cmd: Option<String>,
+        dry_run: bool,
     },
 }
 
@@ -241,6 +253,13 @@ impl CliAction {
             Self::DriverLoad => "Load ryzen_smu Driver".into(),
             Self::DriverInstall { .. } => "Install ryzen_smu Driver".into(),
             Self::Report { .. } => TITLE_COLLECT_HARDWARE_REPORT.into(),
+            Self::Sweep { steps, dry_run, .. } => {
+                if *dry_run {
+                    format!("Preview Undervolt Sweep ({} steps)", steps.len())
+                } else {
+                    format!("Run Undervolt Sweep ({} steps)", steps.len())
+                }
+            }
         }
     }
 
@@ -322,6 +341,25 @@ impl CliAction {
             },
             Self::Rollback { .. } => Self::Rollback { dry_run: false },
             Self::Reset { .. } => Self::Reset { dry_run: false },
+            Self::Sweep {
+                steps,
+                duration_secs,
+                workload,
+                cooldown_secs,
+                keep_last_passed,
+                allow_extreme,
+                custom_cmd,
+                ..
+            } => Self::Sweep {
+                steps,
+                duration_secs,
+                workload,
+                cooldown_secs,
+                keep_last_passed,
+                allow_extreme,
+                custom_cmd,
+                dry_run: false,
+            },
             other => other,
         }
     }
@@ -343,6 +381,7 @@ impl CliAction {
                 | Self::ProfileApply { dry_run: true, .. }
                 | Self::Rollback { dry_run: true }
                 | Self::Reset { dry_run: true }
+                | Self::Sweep { dry_run: true, .. }
         )
     }
 
@@ -640,6 +679,50 @@ impl CliAction {
                     args.push("--note".into());
                     args.push(text.to_string());
                 }
+                vec![args]
+            }
+            Self::Sweep {
+                steps,
+                duration_secs,
+                workload,
+                cooldown_secs,
+                keep_last_passed,
+                allow_extreme,
+                custom_cmd,
+                dry_run,
+            } => {
+                let step_list = steps
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let mut args = vec!["sweep".into(), format!("--steps={step_list}")];
+                if let Some(cmd) = custom_cmd
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    args.push("--cmd".into());
+                    args.push(cmd.to_string());
+                } else {
+                    let wl = match workload {
+                        BenchWorkload::Mixed => "mixed",
+                        BenchWorkload::Integer => "integer",
+                        BenchWorkload::FloatingPoint => "fp",
+                        BenchWorkload::Cache => "cache",
+                    };
+                    args.push("--workload".into());
+                    args.push(wl.into());
+                    args.push("--duration".into());
+                    args.push(format!("{duration_secs}s"));
+                }
+                args.push("--cooldown".into());
+                args.push(format!("{cooldown_secs}s"));
+                if *keep_last_passed {
+                    args.push("--keep-last-passed".into());
+                }
+                append_write_flags(&mut args, *allow_extreme, *dry_run);
+                args.push("--json".into());
                 vec![args]
             }
         }

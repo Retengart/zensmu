@@ -70,7 +70,7 @@ pub(super) fn render_dashboard_recorder_strip(app: &mut ZensmuApp, ui: &mut Ui) 
 
                 if is_recording {
                     if ui
-                        .add(cta_button("■ Stop Recording", CTA_CRIMSON))
+                        .add(cta_button("Stop Recording", CTA_CRIMSON))
                         .on_hover_text("Flush and stop active telemetry recording")
                         .clicked()
                     {

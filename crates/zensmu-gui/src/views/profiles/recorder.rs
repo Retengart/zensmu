@@ -130,7 +130,7 @@ pub(super) fn render_recorder_card(
             if is_recording {
                 if ui
                     .add(cta_button(
-                        format!("■ Stop Recording ({elapsed} · {live_samples} samples)"),
+                        format!("Stop Recording ({elapsed} · {live_samples} samples)"),
                         CTA_CRIMSON,
                     ))
                     .on_hover_text("Flush active recording to disk and stop")

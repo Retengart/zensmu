@@ -104,13 +104,18 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
                 render_gauge_card(&mut cols[idx], title, *value, *limit, unit, *accent);
             }
         });
-    } else {
+    } else if ui.available_width() >= 360.0 {
         for pair in gauge_specs.chunks(2) {
             ui.columns(2, |cols| {
                 for (idx, (title, value, limit, unit, accent)) in pair.iter().enumerate() {
                     render_gauge_card(&mut cols[idx], title, *value, *limit, unit, *accent);
                 }
             });
+            ui.add_space(8.0);
+        }
+    } else {
+        for (title, value, limit, unit, accent) in &gauge_specs {
+            render_gauge_card(ui, title, *value, *limit, unit, *accent);
             ui.add_space(8.0);
         }
     }
@@ -214,6 +219,9 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
 
     // Row 2: Live rolling time-series plots (PPT W and Tctl C)
     let latest_t = app.samples.back().map(|s| s.elapsed_s).unwrap_or(0.0);
+    let earliest_t = app.samples.front().map(|s| s.elapsed_s).unwrap_or(latest_t);
+    let default_window_secs = ((app.poll_interval_ms as f64 / 1000.0) * 120.0).clamp(30.0, 120.0);
+    let window_secs = (latest_t - earliest_t).max(default_window_secs).ceil();
 
     let ppt_points: PlotPoints<'_> = app
         .samples
@@ -237,46 +245,52 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
     let ppt_limit = snap.and_then(|s| s.ppt_limit_w).map(f64::from);
     let tctl_limit = snap.and_then(|s| s.tctl_limit_c).map(f64::from);
 
-    ui.columns(2, |cols| {
-        render_rolling_plot_card(
-            &mut cols[0],
-            RollingPlotSpec {
-                plot_id: "ppt_plot",
-                title: "Package Power (PPT)",
-                series_name: "PPT (W)",
-                limit_name: "PPT Limit",
-                unit: "W",
-                accent: ACCENT_CYAN,
-                current: snap.and_then(|s| s.ppt_value_w),
-                limit: ppt_limit,
-                include_y: &[0.0],
-                points: ppt_points,
-            },
-        );
+    let ppt_spec = RollingPlotSpec {
+        plot_id: "ppt_plot",
+        title: "Package Power (PPT)",
+        series_name: "PPT (W)",
+        limit_name: "PPT Limit",
+        unit: "W",
+        accent: ACCENT_CYAN,
+        current: snap.and_then(|s| s.ppt_value_w),
+        limit: ppt_limit,
+        window_secs,
+        include_y: &[0.0],
+        points: ppt_points,
+    };
+    let tctl_spec = RollingPlotSpec {
+        plot_id: "tctl_plot",
+        title: "CPU Temperature (Tctl)",
+        series_name: "Tctl (°C)",
+        limit_name: "Tctl Limit",
+        unit: "°C",
+        accent: ACCENT_AMBER,
+        current: snap.and_then(|s| s.tctl_value_c),
+        limit: tctl_limit,
+        window_secs,
+        include_y: &[20.0, 100.0],
+        points: tctl_points,
+    };
 
-        render_rolling_plot_card(
-            &mut cols[1],
-            RollingPlotSpec {
-                plot_id: "tctl_plot",
-                title: "CPU Temperature (Tctl)",
-                series_name: "Tctl (°C)",
-                limit_name: "Tctl Limit",
-                unit: "°C",
-                accent: ACCENT_AMBER,
-                current: snap.and_then(|s| s.tctl_value_c),
-                limit: tctl_limit,
-                include_y: &[20.0, 100.0],
-                points: tctl_points,
-            },
-        );
-    });
+    if ui.available_width() >= 640.0 {
+        ui.columns(2, |cols| {
+            render_rolling_plot_card(&mut cols[0], ppt_spec);
+            render_rolling_plot_card(&mut cols[1], tctl_spec);
+        });
+    } else {
+        render_rolling_plot_card(ui, ppt_spec);
+        ui.add_space(12.0);
+        render_rolling_plot_card(ui, tctl_spec);
+    }
 
     ui.add_space(12.0);
 
-    // Row 3: Clocks & Voltage Rails cards
-    ui.columns(2, |cols| {
-        card_frame().show(&mut cols[0], |ui| {
+    // Row 3: Clocks & Voltage Rails cards (equal-height 2 columns wide, stacked when narrow/zoomed)
+    let render_clocks_card = |ui: &mut Ui, min_inner_h: Option<f32>| -> f32 {
+        let mut inner_h = 0.0_f32;
+        card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let top_y = ui.cursor().top();
             split_or_wrap_row(
                 ui,
                 "clocks_card_header",
@@ -299,10 +313,12 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
                 },
             );
             ui.add_space(8.0);
+            let col_w = (ui.available_width() * 0.46).clamp(80.0, 210.0);
             egui::Grid::new("clocks_grid")
                 .num_columns(2)
                 .striped(true)
-                .min_col_width(180.0)
+                .min_col_width(col_w)
+                .spacing([14.0, 6.0])
                 .show(ui, |ui| {
                     metric_row(
                         ui,
@@ -326,16 +342,30 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
                         0,
                     );
                 });
+            inner_h = (ui.cursor().top() - top_y).max(0.0);
+            if let Some(target_h) = min_inner_h {
+                let extra = (target_h - inner_h).max(0.0);
+                if extra > 0.5 {
+                    ui.add_space(extra);
+                }
+            }
         });
+        inner_h
+    };
 
-        card_frame().show(&mut cols[1], |ui| {
+    let render_voltages_card = |ui: &mut Ui, min_inner_h: Option<f32>| -> f32 {
+        let mut inner_h = 0.0_f32;
+        card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let top_y = ui.cursor().top();
             ui.label(RichText::new("Voltage Rails (Read-Only)").strong());
             ui.add_space(8.0);
+            let col_w = (ui.available_width() * 0.46).clamp(80.0, 210.0);
             egui::Grid::new("voltages_grid")
                 .num_columns(2)
                 .striped(true)
-                .min_col_width(180.0)
+                .min_col_width(col_w)
+                .spacing([14.0, 6.0])
                 .show(ui, |ui| {
                     metric_row(ui, "VDDCR_SOC", snap.and_then(|s| s.vddcr_soc_v), "V", 3);
                     metric_row(ui, "VDDCR_MISC", snap.and_then(|s| s.vddcr_misc_v), "V", 3);
@@ -343,8 +373,36 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
                     metric_row(ui, "VDDG IOD", snap.and_then(|s| s.cldo_vddg_iod_v), "V", 3);
                     metric_row(ui, "VDDG CCD", snap.and_then(|s| s.cldo_vddg_ccd_v), "V", 3);
                 });
+            inner_h = (ui.cursor().top() - top_y).max(0.0);
+            if let Some(target_h) = min_inner_h {
+                let extra = (target_h - inner_h).max(0.0);
+                if extra > 0.5 {
+                    ui.add_space(extra);
+                }
+            }
         });
-    });
+        inner_h
+    };
+
+    if ui.available_width() >= 640.0 {
+        let row3_h_id = ui.make_persistent_id("dashboard_row3_equal_h");
+        let cached_h = ui.data(|d| d.get_temp::<f32>(row3_h_id));
+        let mut clocks_h = 0.0_f32;
+        let mut voltages_h = 0.0_f32;
+        ui.columns(2, |cols| {
+            clocks_h = render_clocks_card(&mut cols[0], cached_h);
+            voltages_h = render_voltages_card(&mut cols[1], cached_h);
+        });
+        let natural_max = clocks_h.max(voltages_h);
+        if cached_h.is_none_or(|prev| (prev - natural_max).abs() > 1.0) {
+            ui.data_mut(|d| d.insert_temp(row3_h_id, natural_max));
+            ui.ctx().request_repaint();
+        }
+    } else {
+        render_clocks_card(ui, None);
+        ui.add_space(12.0);
+        render_voltages_card(ui, None);
+    }
 
     ui.add_space(12.0);
     render_dashboard_recorder_strip(app, ui);

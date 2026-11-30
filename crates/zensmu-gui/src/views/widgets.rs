@@ -12,8 +12,22 @@ pub(in crate::views) const REPORT_ON_GITHUB_LABEL: &str = "Report on GitHub";
 pub(in crate::views) const REPORT_UNSUPPORTED_CPU_LABEL: &str = "Report Unsupported CPU on GitHub";
 pub(in crate::views) const RECORDER_NO_HW_TOOLTIP: &str =
     "Detect ryzen_smu hardware to start live telemetry recording";
-pub(in crate::views) const START_RECORDING_LABEL: &str = "● Start Recording";
+pub(in crate::views) const START_RECORDING_LABEL: &str = "Start Recording";
 pub(in crate::views) const UNPRIVILEGED_NO_PKEXEC_LABEL: &str = "Unprivileged · no pkexec";
+
+/// Paint a crisp anti-aliased vector indicator (circle when `is_dot`, square otherwise)
+/// so recording controls never rely on Unicode block/circle glyphs absent from bundled fonts.
+pub(in crate::views) fn indicator_icon(ui: &mut Ui, color: Color32, is_dot: bool) {
+    let size = egui::vec2(10.0, 10.0);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if is_dot {
+        ui.painter().circle_filled(rect.center(), 4.0, color);
+    } else {
+        let sq = egui::Rect::from_center_size(rect.center(), egui::vec2(7.5, 7.5));
+        ui.painter()
+            .rect_filled(sq, egui::CornerRadius::same(1), color);
+    }
+}
 
 /// Primary or destructive solid CTA button with guaranteed WCAG AA (`>= 5.4:1`) white label.
 pub(in crate::views) fn cta_button(
@@ -35,7 +49,7 @@ struct SplitRowMemory {
 /// Unlike placing `Layout::right_to_left` inside `horizontal` / `horizontal_wrapped`,
 /// the right group is always positioned strictly past `left`, so widgets can never overlap
 /// at any window width or UI zoom factor.
-pub(in crate::views) fn split_or_wrap_row(
+pub(crate) fn split_or_wrap_row(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash,
     left: impl FnOnce(&mut Ui),
@@ -54,21 +68,15 @@ pub(in crate::views) fn split_or_wrap_row(
     };
 
     if use_wrapped {
-        ui.vertical(|ui| {
-            ui.set_width(avail);
-            let l_rect = ui.horizontal_wrapped(left).response.rect;
-            let r_rect = ui.horizontal_wrapped(right).response.rect;
-            let single_row_h = ui.spacing().interact_size.y * 1.6;
-            if l_rect.height() <= single_row_h && r_rect.height() <= single_row_h {
-                let est = l_rect.width() + min_gap + r_rect.width();
-                if let Some(mut mem) = prev {
-                    if est + 2.0 < mem.single_line_width {
-                        mem.single_line_width = est;
-                        ui.data_mut(|d| d.insert_temp(id, mem));
-                    }
-                }
-            }
-        });
+        ui.allocate_ui_with_layout(
+            egui::vec2(avail, 0.0),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                ui.set_width(avail);
+                ui.horizontal_wrapped(left);
+                ui.horizontal_wrapped(right);
+            },
+        );
     } else {
         let prev_rw = ui.data(|d| d.get_temp::<f32>(id.with("rw"))).unwrap_or(0.0);
         let mut left_w = 0.0_f32;

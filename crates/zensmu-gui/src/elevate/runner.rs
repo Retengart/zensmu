@@ -4,7 +4,7 @@ use super::action::CliAction;
 use super::parse::{
     parse_clear_guard_output, parse_cli_error, parse_co_snapshot, parse_driver_action_output,
     parse_pbo_status, parse_persist_action_output, parse_planned_ops, parse_report_payload,
-    parse_shaper_state, parse_status_payload,
+    parse_shaper_state, parse_status_payload, parse_sweep_report,
 };
 use super::protocol::{
     build_command_spec, find_zensmu_binary, CliError, CommandSpec, ElevatedResult,
@@ -82,6 +82,43 @@ fn execute_action(zensmu_bin: &Path, is_root: bool, action: CliAction) -> Elevat
     let title = action.title();
     let batches = action.to_arg_batches();
     let elevate = action.requires_privilege();
+
+    // Live `zensmu sweep --yes --json` exits with code 1 when a step fails while still
+    // emitting the complete structured `SweepReport` JSON to stdout.
+    if matches!(action, CliAction::Sweep { dry_run: false, .. }) {
+        let Some(batch) = batches.first() else {
+            return ElevatedResult::Error {
+                title,
+                message: "Empty sweep command batch".into(),
+            };
+        };
+        let spec = build_command_spec(zensmu_bin, batch, elevate, is_root);
+        let output = match Command::new(&spec.program).args(&spec.args).output() {
+            Ok(out) => out,
+            Err(e) => {
+                let message = if e.kind() == std::io::ErrorKind::NotFound {
+                    format!(
+                        "Could not find executable '{}'. Ensure `zensmu` and `polkit` (`pkexec`) are installed.",
+                        spec.program.display()
+                    )
+                } else {
+                    format!("Failed to launch '{}': {e}", spec.program.display())
+                };
+                return ElevatedResult::Error { title, message };
+            }
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if let Ok(report) = parse_sweep_report(&stdout) {
+            return ElevatedResult::SweepFinished(Box::new(report));
+        }
+        return match parse_cli_error(&stdout, &stderr, output.status.code(), spec.uses_pkexec) {
+            CliError::HardwareClamped { message, caps } => {
+                ElevatedResult::HardwareClamped { message, caps }
+            }
+            CliError::Generic(message) => ElevatedResult::Error { title, message },
+        };
+    }
 
     let mut stdouts = Vec::with_capacity(batches.len());
     for batch in &batches {

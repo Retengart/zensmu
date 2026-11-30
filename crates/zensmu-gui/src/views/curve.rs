@@ -1,6 +1,7 @@
 //! Curve Optimizer tab (all-core, per-core grouped by CCD, and iGPU CO).
 
 use super::bench::render_core_cycler_card;
+use super::sweep::render_undervolt_sweep_card;
 use super::theme::*;
 use super::widgets::{
     card_frame, cta_button, render_extreme_warning, render_no_hardware_placeholder,
@@ -333,4 +334,8 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
     // Core-Cycler Stability Tester Card (unprivileged)
     ui.add_space(12.0);
     render_core_cycler_card(app, ui, ctx);
+
+    // Automated Undervolt Sweep Card (dry-run preview + pkexec fail-fast sweep)
+    ui.add_space(12.0);
+    render_undervolt_sweep_card(app, &hw, ui, ctx);
 }

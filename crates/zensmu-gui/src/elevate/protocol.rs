@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use zensmu_core::bench::sweep::SweepReport;
 use zensmu_core::driver::DriverActionOutput;
 use zensmu_core::ops::co::CoSnapshot;
 use zensmu_core::ops::pbo::PboStatus;
@@ -206,6 +207,7 @@ pub enum ElevatedResult {
         cleared: bool,
     },
     DriverLoaded(Box<DriverActionOutput>),
+    SweepFinished(Box<SweepReport>),
     HardwareClamped {
         message: String,
         caps: Vec<(String, u32)>,

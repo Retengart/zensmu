@@ -1,5 +1,6 @@
 //! Core TUI `App` state, polling, mailbox refresh, and live recording.
 
+use super::bench::TuiBenchState;
 use super::format::clamp_interval_ms;
 use super::history::TelemetryHistory;
 use super::types::{ConfirmModal, FlashKind, MailboxState, TuneParam, TuneValue, ViewTab};
@@ -54,6 +55,8 @@ pub(super) struct App {
     pub(super) record_format: RecordFormat,
     #[cfg(test)]
     pub(super) record_dir_override: Option<PathBuf>,
+    // Tab 5: Core-Cycler & Undervolt Sweep
+    pub(super) bench: TuiBenchState,
 }
 
 pub(super) fn default_persist_status(paths: &PersistPaths) -> PersistStatus {
@@ -111,6 +114,7 @@ impl App {
             record_format: RecordFormat::Csv,
             #[cfg(test)]
             record_dir_override: None,
+            bench: TuiBenchState::default(),
         }
     }
 

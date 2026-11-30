@@ -1,5 +1,6 @@
 //! Top-level TUI rendering, header/footer bars, and shared widget helpers.
 
+mod bench;
 mod clocks;
 mod curve;
 mod modal;
@@ -45,6 +46,7 @@ pub(super) fn draw_ui(frame: &mut Frame, app: &App, hw: &HardwareContext) {
         ViewTab::ClocksVolts => clocks::draw_clocks_volts_tab(frame, chunks[1], app, hw),
         ViewTab::CoShaper => curve::draw_co_shaper_tab(frame, chunks[1], app, hw),
         ViewTab::Tune => tune::draw_tune_tab(frame, chunks[1], app, hw),
+        ViewTab::TestSweep => bench::draw_test_sweep_tab(frame, chunks[1], app, hw),
     }
 
     draw_footer(frame, chunks[2], app);
@@ -214,6 +216,19 @@ pub(super) fn draw_header_tabs_row(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     tabs_spans.push(Span::raw(" "));
+    tabs_spans.push(tab_span(
+        if compact {
+            "[5:Test]"
+        } else {
+            "[5:Test & Sweep]"
+        },
+        app.active_tab == ViewTab::TestSweep,
+    ));
+    if app.bench.running {
+        tabs_spans.push(badge_span(" RUN ", palette::CYAN));
+    }
+
+    tabs_spans.push(Span::raw(" "));
     tabs_spans.push(tab_span("[?:Help]", app.show_help));
 
     let row2_right = if let Some(ref err) = app.telemetry_error {
@@ -286,9 +301,25 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         left.extend(keycap("P", "Persist+Enable"));
         left.extend(keycap("E", "Toggle Service"));
         left.extend(keycap("w", "Rec"));
+    } else if app.active_tab == ViewTab::TestSweep {
+        if app.bench.running {
+            left.extend(keycap("s/Esc", "Stop"));
+            left.extend(keycap("Tab/1-5", "Views"));
+            left.extend(keycap("w", "Rec"));
+            left.extend(keycap("q", "Quit"));
+        } else {
+            left.extend(keycap("m", "Mode"));
+            left.extend(keycap("g/Ent", "Run"));
+            left.extend(keycap("c", "Work"));
+            left.extend(keycap("d", "Dur"));
+            left.extend(keycap("n", "Pass/Cool"));
+            left.extend(keycap("v", "Preset/StopErr"));
+            left.extend(keycap("k", "Keep"));
+            left.extend(keycap("e", "Export MD"));
+        }
     } else {
         left.extend(keycap("q", "Quit"));
-        left.extend(keycap("Tab/1-4", "Views"));
+        left.extend(keycap("Tab/1-5", "Views"));
         left.extend(keycap("t", "Tune"));
         left.extend(keycap("p", "Pause"));
         left.extend(keycap("w", "Rec"));
