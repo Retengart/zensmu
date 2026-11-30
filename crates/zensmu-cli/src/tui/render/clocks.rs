@@ -94,14 +94,24 @@ pub(super) fn draw_clocks_volts_tab(
         soc_voltage_color(snap.and_then(|s| s.vddcr_soc_v)),
     );
 
-    // Bottom section: Voltage rails table + PM table metadata
-    let bottom = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
-        .split(rows[1]);
+    // Bottom section: Voltage rails table + PM table metadata (stacked on narrow terminals)
+    if rows[1].width >= 90 {
+        let bottom = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
+            .split(rows[1]);
 
-    draw_voltage_rails_table(frame, bottom[0], app);
-    draw_pm_metadata_card(frame, bottom[1], app, hw);
+        draw_voltage_rails_table(frame, bottom[0], app);
+        draw_pm_metadata_card(frame, bottom[1], app, hw);
+    } else {
+        let bottom = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+            .split(rows[1]);
+
+        draw_voltage_rails_table(frame, bottom[0], app);
+        draw_pm_metadata_card(frame, bottom[1], app, hw);
+    }
 }
 
 pub(super) fn format_history_stats(history: &HistoryBuffer, decimals: usize, unit: &str) -> String {

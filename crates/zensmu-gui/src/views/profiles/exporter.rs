@@ -88,51 +88,56 @@ pub(super) fn render_exporter_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui:
         );
 
         ui.add_space(6.0);
-        egui::Grid::new("exporter_service_grid")
-            .num_columns(2)
-            .striped(true)
-            .spacing([16.0, 6.0])
+        egui::ScrollArea::horizontal()
+            .id_salt("exporter_service_scroll")
+            .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.label(
-                    RichText::new("User service state")
-                        .small()
-                        .color(TEXT_MUTED),
-                );
-                let state_color = if exporter.active {
-                    ACCENT_EMERALD
-                } else if exporter.enabled {
-                    ACCENT_CYAN
-                } else if !exporter.installed || exporter.state == "failed" {
-                    ACCENT_AMBER
-                } else {
-                    TEXT_MUTED
-                };
-                ui.label(
-                    RichText::new(&exporter.state)
-                        .small()
-                        .monospace()
-                        .strong()
-                        .color(state_color),
-                );
-                ui.end_row();
+                egui::Grid::new("exporter_service_grid")
+                    .num_columns(2)
+                    .striped(true)
+                    .spacing([16.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("User service state")
+                                .small()
+                                .color(TEXT_MUTED),
+                        );
+                        let state_color = if exporter.active {
+                            ACCENT_EMERALD
+                        } else if exporter.enabled {
+                            ACCENT_CYAN
+                        } else if !exporter.installed || exporter.state == "failed" {
+                            ACCENT_AMBER
+                        } else {
+                            TEXT_MUTED
+                        };
+                        ui.label(
+                            RichText::new(&exporter.state)
+                                .small()
+                                .monospace()
+                                .strong()
+                                .color(state_color),
+                        );
+                        ui.end_row();
 
-                ui.label(RichText::new("Metrics endpoint").small().color(TEXT_MUTED));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(&endpoint)
-                            .small()
-                            .monospace()
-                            .color(TEXT_PRIMARY),
-                    );
-                    if ui
-                        .add(egui::Button::new("Copy URL").small())
-                        .on_hover_text("Copy Prometheus / OpenMetrics scrape endpoint URL")
-                        .clicked()
-                    {
-                        copy_url = true;
-                    }
-                });
-                ui.end_row();
+                        ui.label(RichText::new("Metrics endpoint").small().color(TEXT_MUTED));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(&endpoint)
+                                    .small()
+                                    .monospace()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            if ui
+                                .add(egui::Button::new("Copy URL").small())
+                                .on_hover_text("Copy Prometheus / OpenMetrics scrape endpoint URL")
+                                .clicked()
+                            {
+                                copy_url = true;
+                            }
+                        });
+                        ui.end_row();
+                    });
             });
     });
 

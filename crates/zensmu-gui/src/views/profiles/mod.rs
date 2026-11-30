@@ -48,7 +48,9 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
 
         ui.horizontal_wrapped(|ui| {
             ui.label("Path:");
-            let path_w = (ui.available_width() - 260.0).clamp(180.0, 400.0);
+            let path_w = (ui.available_width() - 260.0)
+                .clamp(140.0, 400.0)
+                .min((ui.available_width() - 16.0).max(120.0));
             ui.add(
                 egui::TextEdit::singleline(&mut app.profile_editor.path)
                     .desired_width(path_w)
@@ -112,21 +114,30 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
         if !app.profile_editor.diff_entries.is_empty() {
             ui.add_space(8.0);
             ui.label(RichText::new("Profile Diff vs Current State").strong());
-            egui::Grid::new("profile_diff_grid")
-                .num_columns(3)
-                .striped(true)
-                .spacing([14.0, 4.0])
+            egui::ScrollArea::horizontal()
+                .id_salt("profile_diff_scroll")
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Field").small().strong().color(TEXT_MUTED));
-                    ui.label(RichText::new("Current").small().strong().color(TEXT_MUTED));
-                    ui.label(RichText::new("Desired").small().strong().color(TEXT_MUTED));
-                    ui.end_row();
-                    for entry in &app.profile_editor.diff_entries {
-                        ui.label(RichText::new(&entry.field).monospace());
-                        ui.label(RichText::new(&entry.current).monospace().color(TEXT_MUTED));
-                        ui.label(RichText::new(&entry.desired).monospace().color(ACCENT_CYAN));
-                        ui.end_row();
-                    }
+                    egui::Grid::new("profile_diff_grid")
+                        .num_columns(3)
+                        .striped(true)
+                        .spacing([14.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Field").small().strong().color(TEXT_MUTED));
+                            ui.label(RichText::new("Current").small().strong().color(TEXT_MUTED));
+                            ui.label(RichText::new("Desired").small().strong().color(TEXT_MUTED));
+                            ui.end_row();
+                            for entry in &app.profile_editor.diff_entries {
+                                ui.label(RichText::new(&entry.field).monospace());
+                                ui.label(
+                                    RichText::new(&entry.current).monospace().color(TEXT_MUTED),
+                                );
+                                ui.label(
+                                    RichText::new(&entry.desired).monospace().color(ACCENT_CYAN),
+                                );
+                                ui.end_row();
+                            }
+                        });
                 });
         }
     });
@@ -230,79 +241,90 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
                 let rsmu_rsp = hw.capabilities.rsp_addrs.rsmu_rsp;
                 let mp1_rsp = hw.capabilities.rsp_addrs.mp1_rsp;
 
-                egui::Grid::new("driver_safety_grid")
-                    .num_columns(2)
-                    .striped(true)
-                    .spacing([12.0, 5.0])
+                egui::ScrollArea::horizontal()
+                    .id_salt("driver_safety_scroll")
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Sysfs path").small().color(TEXT_MUTED));
-                        ui.label(RichText::new(DEFAULT_SYSFS_PATH).small().monospace());
-                        ui.end_row();
+                        egui::Grid::new("driver_safety_grid")
+                            .num_columns(2)
+                            .striped(true)
+                            .spacing([12.0, 5.0])
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("Sysfs path").small().color(TEXT_MUTED));
+                                ui.label(RichText::new(DEFAULT_SYSFS_PATH).small().monospace());
+                                ui.end_row();
 
-                        ui.label(RichText::new("Driver version").small().color(TEXT_MUTED));
-                        ui.label(RichText::new(&hw.driver.drv_version).small().monospace());
-                        ui.end_row();
+                                ui.label(RichText::new("Driver version").small().color(TEXT_MUTED));
+                                ui.label(RichText::new(&hw.driver.drv_version).small().monospace());
+                                ui.end_row();
 
-                        ui.label(
-                            RichText::new("smu.c:213 false-OK")
-                                .small()
-                                .color(TEXT_MUTED),
-                        );
-                        if affected {
-                            ui.label(
-                                RichText::new(
-                                    "Affected version — MITIGATED via SMN RSP + readback",
-                                )
-                                .small()
-                                .color(ACCENT_EMERALD),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new("SMN RSP verification + readback active")
+                                ui.label(
+                                    RichText::new("smu.c:213 false-OK")
+                                        .small()
+                                        .color(TEXT_MUTED),
+                                );
+                                if affected {
+                                    ui.label(
+                                        RichText::new(
+                                            "Affected version — MITIGATED via SMN RSP + readback",
+                                        )
+                                        .small()
+                                        .color(ACCENT_EMERALD),
+                                    );
+                                } else {
+                                    ui.label(
+                                        RichText::new("SMN RSP verification + readback active")
+                                            .small()
+                                            .color(ACCENT_EMERALD),
+                                    );
+                                }
+                                ui.end_row();
+
+                                ui.label(RichText::new("SMN RSP addrs").small().color(TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(format!(
+                                        "RSMU={} · MP1={}",
+                                        rsmu_rsp
+                                            .map(|a| format!("0x{a:08X}"))
+                                            .unwrap_or_else(|| "none".into()),
+                                        mp1_rsp
+                                            .map(|a| format!("0x{a:08X}"))
+                                            .unwrap_or_else(|| "none".into()),
+                                    ))
                                     .small()
-                                    .color(ACCENT_EMERALD),
-                            );
-                        }
-                        ui.end_row();
+                                    .monospace(),
+                                );
+                                ui.end_row();
 
-                        ui.label(RichText::new("SMN RSP addrs").small().color(TEXT_MUTED));
-                        ui.label(
-                            RichText::new(format!(
-                                "RSMU={} · MP1={}",
-                                rsmu_rsp
-                                    .map(|a| format!("0x{a:08X}"))
-                                    .unwrap_or_else(|| "none".into()),
-                                mp1_rsp
-                                    .map(|a| format!("0x{a:08X}"))
-                                    .unwrap_or_else(|| "none".into()),
-                            ))
-                            .small()
-                            .monospace(),
-                        );
-                        ui.end_row();
+                                ui.label(
+                                    RichText::new("Transaction lock").small().color(TEXT_MUTED),
+                                );
+                                ui.label(
+                                    RichText::new(format!("flock ({DEFAULT_LOCK_PATH})"))
+                                        .small()
+                                        .monospace(),
+                                );
+                                ui.end_row();
 
-                        ui.label(RichText::new("Transaction lock").small().color(TEXT_MUTED));
-                        ui.label(
-                            RichText::new(format!("flock ({DEFAULT_LOCK_PATH})"))
-                                .small()
-                                .monospace(),
-                        );
-                        ui.end_row();
-
-                        ui.label(RichText::new("CPUID cross-check").small().color(TEXT_MUTED));
-                        if let Some(cpuid) = &hw.cpuid {
-                            ui.label(
-                                RichText::new(format!(
-                                    "Verified (Family 0x{:X} Model 0x{:X})",
-                                    cpuid.family, cpuid.model
-                                ))
-                                .small()
-                                .color(ACCENT_EMERALD),
-                            );
-                        } else {
-                            ui.label(RichText::new("Unavailable").small().color(TEXT_MUTED));
-                        }
-                        ui.end_row();
+                                ui.label(
+                                    RichText::new("CPUID cross-check").small().color(TEXT_MUTED),
+                                );
+                                if let Some(cpuid) = &hw.cpuid {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Verified (Family 0x{:X} Model 0x{:X})",
+                                            cpuid.family, cpuid.model
+                                        ))
+                                        .small()
+                                        .color(ACCENT_EMERALD),
+                                    );
+                                } else {
+                                    ui.label(
+                                        RichText::new("Unavailable").small().color(TEXT_MUTED),
+                                    );
+                                }
+                                ui.end_row();
+                            });
                     });
             } else {
                 ui.label(
@@ -313,7 +335,7 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
         });
     };
 
-    if ui.available_width() >= 720.0 {
+    if ui.available_width() >= 960.0 {
         ui.columns(2, |cols| {
             render_rollback_card(app, &mut cols[0]);
             render_driver_safety_card(app, &mut cols[1]);

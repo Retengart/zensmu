@@ -65,46 +65,51 @@ pub fn render_curve_shaper(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context
 
         let mut single_tier_preview: Option<FreqTier> = None;
 
-        egui::Grid::new("shaper_matrix_grid")
-            .num_columns(5)
-            .striped(true)
-            .spacing([14.0, 10.0])
+        egui::ScrollArea::horizontal()
+            .id_salt("shaper_matrix_scroll")
+            .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.label(RichText::new("Freq Tier").strong().color(TEXT_MUTED));
-                ui.label(RichText::new("Low Temp").strong().color(ACCENT_CYAN));
-                ui.label(RichText::new("Med Temp").strong().color(ACCENT_EMERALD));
-                ui.label(RichText::new("High Temp").strong().color(ACCENT_AMBER));
-                ui.label(RichText::new("Row Action").strong().color(TEXT_MUTED));
-                ui.end_row();
+                egui::Grid::new("shaper_matrix_grid")
+                    .num_columns(5)
+                    .striped(true)
+                    .spacing([14.0, 10.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Freq Tier").strong().color(TEXT_MUTED));
+                        ui.label(RichText::new("Low Temp").strong().color(ACCENT_CYAN));
+                        ui.label(RichText::new("Med Temp").strong().color(ACCENT_EMERALD));
+                        ui.label(RichText::new("High Temp").strong().color(ACCENT_AMBER));
+                        ui.label(RichText::new("Row Action").strong().color(TEXT_MUTED));
+                        ui.end_row();
 
-                for tier in FreqTier::ALL {
-                    let cur = app.shaper_state.map(|s| s.tier(tier));
-                    let margins = app.shaper_editor.draft.tier_mut(tier);
+                        for tier in FreqTier::ALL {
+                            let cur = app.shaper_state.map(|s| s.tier(tier));
+                            let margins = app.shaper_editor.draft.tier_mut(tier);
 
-                    ui.label(
-                        RichText::new(tier.label().to_uppercase())
-                            .strong()
-                            .monospace(),
-                    );
+                            ui.label(
+                                RichText::new(tier.label().to_uppercase())
+                                    .strong()
+                                    .monospace(),
+                            );
 
-                    shaper_cell(ui, &mut margins.low, cur.map(|c| c.low));
-                    shaper_cell(ui, &mut margins.med, cur.map(|c| c.med));
-                    shaper_cell(ui, &mut margins.high, cur.map(|c| c.high));
+                            shaper_cell(ui, &mut margins.low, cur.map(|c| c.low));
+                            shaper_cell(ui, &mut margins.med, cur.map(|c| c.med));
+                            shaper_cell(ui, &mut margins.high, cur.map(|c| c.high));
 
-                    let row_extreme = margins.low < SHAPER_SOFT_MIN
-                        || margins.med < SHAPER_SOFT_MIN
-                        || margins.high < SHAPER_SOFT_MIN;
-                    if ui
-                        .add_enabled(
-                            !busy && (!row_extreme || app.shaper_editor.allow_extreme),
-                            egui::Button::new("Preview Row"),
-                        )
-                        .clicked()
-                    {
-                        single_tier_preview = Some(tier);
-                    }
-                    ui.end_row();
-                }
+                            let row_extreme = margins.low < SHAPER_SOFT_MIN
+                                || margins.med < SHAPER_SOFT_MIN
+                                || margins.high < SHAPER_SOFT_MIN;
+                            if ui
+                                .add_enabled(
+                                    !busy && (!row_extreme || app.shaper_editor.allow_extreme),
+                                    egui::Button::new("Preview Row"),
+                                )
+                                .clicked()
+                            {
+                                single_tier_preview = Some(tier);
+                            }
+                            ui.end_row();
+                        }
+                    });
             });
 
         if let Some(tier) = single_tier_preview {

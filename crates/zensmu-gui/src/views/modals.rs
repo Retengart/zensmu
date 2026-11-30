@@ -30,28 +30,33 @@ pub fn render_persist_confirm_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
             ui.label(&modal.summary);
             ui.add_space(8.0);
 
-            egui::Frame::NONE
-                .fill(BG_PANEL)
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .corner_radius(egui::CornerRadius::same(6))
-                .inner_margin(egui::Margin::same(10))
+            egui::ScrollArea::vertical()
+                .id_salt("persist_modal_changes_scroll")
+                .max_height((max_h - 150.0).clamp(80.0, 260.0))
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new("EXACT SYSTEM CHANGES")
-                            .small()
-                            .strong()
-                            .color(TEXT_MUTED),
-                    );
-                    ui.add_space(4.0);
-                    for change in &modal.changes {
-                        ui.label(
-                            RichText::new(format!("• {change}"))
-                                .small()
-                                .monospace()
-                                .color(TEXT_PRIMARY),
-                        );
-                    }
+                    egui::Frame::NONE
+                        .fill(BG_PANEL)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("EXACT SYSTEM CHANGES")
+                                    .small()
+                                    .strong()
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.add_space(4.0);
+                            for change in &modal.changes {
+                                ui.label(
+                                    RichText::new(format!("• {change}"))
+                                        .small()
+                                        .monospace()
+                                        .color(TEXT_PRIMARY),
+                                );
+                            }
+                        });
                 });
 
             ui.add_space(12.0);
@@ -136,8 +141,9 @@ pub fn render_dry_run_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
                         .color(ACCENT_EMERALD),
                 );
             } else {
-                egui::ScrollArea::vertical()
-                    .max_height(320.0)
+                egui::ScrollArea::both()
+                    .id_salt("dry_run_ops_scroll")
+                    .max_height((max_h - 140.0).clamp(110.0, 320.0))
                     .show(ui, |ui| {
                         egui::Grid::new("dry_run_ops_table")
                             .num_columns(6)
@@ -279,150 +285,159 @@ pub fn render_report_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
                 .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE)),
         )
         .show(ctx, |ui| {
-            // Privacy notice
-            egui::Frame::NONE
-                .fill(BG_PANEL)
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .corner_radius(egui::CornerRadius::same(6))
-                .inner_margin(egui::Margin::same(10))
+            let body_max_h = (max_h - 104.0).clamp(120.0, 560.0);
+            egui::ScrollArea::vertical()
+                .id_salt("report_modal_body_scroll")
+                .max_height(body_max_h)
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                    // Privacy notice
+                    egui::Frame::NONE
+                        .fill(BG_PANEL)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(
+                                    "No hostnames, usernames, IPs, or serial numbers are collected.",
+                                )
+                                .strong()
+                                .color(ACCENT_EMERALD),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "All diagnostic probes are strictly read-only and formatted for {GITHUB_REPO}."
+                                ))
+                                .small()
+                                .color(TEXT_MUTED),
+                            );
+                        });
+
+                    ui.add_space(8.0);
+
+                    // Optional user note
                     ui.label(
-                        RichText::new(
-                            "No hostnames, usernames, IPs, or serial numbers are collected.",
-                        )
-                        .strong()
-                        .color(ACCENT_EMERALD),
+                        RichText::new("Optional note (included at top of Markdown report):")
+                            .small()
+                            .color(TEXT_MUTED),
                     );
-                    ui.label(
-                        RichText::new(format!(
-                            "All diagnostic probes are strictly read-only and formatted for {GITHUB_REPO}."
-                        ))
-                        .small()
-                        .color(TEXT_MUTED),
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.report_modal.note)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Describe your CPU, motherboard, or issue (optional)…"),
                     );
+
+                    ui.add_space(6.0);
+
+                    // Options + Refresh
+                    let can_refresh = !app.report_modal.include_privileged_probes || !busy;
+                    split_or_wrap_row(
+                        ui,
+                        "report_modal_options",
+                        |ui| {
+                            ui.checkbox(
+                                &mut app.report_modal.include_raw_pm_table,
+                                "Include non-zero PM table floats",
+                            );
+                            ui.checkbox(
+                                &mut app.report_modal.include_privileged_probes,
+                                "Include privileged SMU probes via pkexec",
+                            );
+                        },
+                        |ui| {
+                            if ui
+                                .add_enabled(can_refresh, egui::Button::new("Refresh Diagnostics"))
+                                .on_hover_text(
+                                    "Re-collect diagnostics with the selected options and note",
+                                )
+                                .clicked()
+                            {
+                                refresh_clicked = true;
+                            }
+                        },
+                    );
+
+                    ui.add_space(8.0);
+
+                    // Suggested issue title & scrollable Markdown preview
+                    if let Some(payload) = &app.report_modal.payload {
+                        egui::Frame::NONE
+                            .fill(BG_PANEL)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new("Suggested Title:")
+                                            .small()
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.label(
+                                        RichText::new(&payload.issue_title)
+                                            .small()
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                });
+                            });
+
+                        ui.add_space(6.0);
+
+                        egui::Frame::NONE
+                            .fill(BG_EXTREME)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                egui::ScrollArea::vertical()
+                                    .id_salt("report_modal_markdown_scroll")
+                                    .max_height((body_max_h * 0.45).clamp(80.0, 240.0))
+                                    .show(ui, |ui| {
+                                        let mut preview = payload.markdown.as_str();
+                                        ui.add(
+                                            egui::TextEdit::multiline(&mut preview)
+                                                .code_editor()
+                                                .desired_width(f32::INFINITY)
+                                                .desired_rows(10),
+                                        );
+                                    });
+                            });
+                    } else {
+                        ui.label(
+                            RichText::new(
+                                "Click 'Refresh Diagnostics' to generate a hardware report.",
+                            )
+                            .color(TEXT_MUTED),
+                        );
+                    }
+
+                    ui.add_space(8.0);
+
+                    // Save path row
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Save path:").small().color(TEXT_MUTED));
+                        let save_w = (ui.available_width() - 8.0).clamp(120.0, 560.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.report_modal.save_path)
+                                .desired_width(save_w)
+                                .hint_text("/tmp/zensmu-report.md"),
+                        );
+                    });
+
+                    // Status note
+                    if let Some((msg, is_ok)) = &app.report_modal.status_note {
+                        ui.add_space(4.0);
+                        let color = if *is_ok { ACCENT_EMERALD } else { ACCENT_AMBER };
+                        ui.label(RichText::new(msg).small().color(color));
+                    }
                 });
 
             ui.add_space(8.0);
-
-            // Optional user note
-            ui.label(
-                RichText::new("Optional note (included at top of Markdown report):")
-                    .small()
-                    .color(TEXT_MUTED),
-            );
-            ui.add(
-                egui::TextEdit::singleline(&mut app.report_modal.note)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Describe your CPU, motherboard, or issue (optional)…"),
-            );
-
-            ui.add_space(6.0);
-
-            // Options + Refresh
-            let can_refresh = !app.report_modal.include_privileged_probes || !busy;
-            split_or_wrap_row(
-                ui,
-                "report_modal_options",
-                |ui| {
-                    ui.checkbox(
-                        &mut app.report_modal.include_raw_pm_table,
-                        "Include non-zero PM table floats",
-                    );
-                    ui.checkbox(
-                        &mut app.report_modal.include_privileged_probes,
-                        "Include privileged SMU probes via pkexec",
-                    );
-                },
-                |ui| {
-                    if ui
-                        .add_enabled(can_refresh, egui::Button::new("Refresh Diagnostics"))
-                        .on_hover_text(
-                            "Re-collect diagnostics with the selected options and note",
-                        )
-                        .clicked()
-                    {
-                        refresh_clicked = true;
-                    }
-                },
-            );
-
-            ui.add_space(8.0);
-
-            // Suggested issue title & scrollable Markdown preview
-            if let Some(payload) = &app.report_modal.payload {
-                egui::Frame::NONE
-                    .fill(BG_PANEL)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .corner_radius(egui::CornerRadius::same(6))
-                    .inner_margin(egui::Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new("Suggested Title:")
-                                    .small()
-                                    .strong()
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.label(
-                                RichText::new(&payload.issue_title)
-                                    .small()
-                                    .monospace()
-                                    .color(TEXT_PRIMARY),
-                            );
-                        });
-                    });
-
-                ui.add_space(6.0);
-
-                egui::Frame::NONE
-                    .fill(BG_EXTREME)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .corner_radius(egui::CornerRadius::same(6))
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        egui::ScrollArea::vertical()
-                            .id_salt("report_modal_markdown_scroll")
-                            .max_height(260.0)
-                            .show(ui, |ui| {
-                                let mut preview = payload.markdown.as_str();
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut preview)
-                                        .code_editor()
-                                        .desired_width(f32::INFINITY)
-                                        .desired_rows(14),
-                                );
-                            });
-                    });
-            } else {
-                ui.label(
-                    RichText::new("Click 'Refresh Diagnostics' to generate a hardware report.")
-                        .color(TEXT_MUTED),
-                );
-            }
-
-            ui.add_space(8.0);
-
-            // Save path row
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Save path:").small().color(TEXT_MUTED));
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.report_modal.save_path)
-                        .desired_width(ui.available_width().max(200.0))
-                        .hint_text("/tmp/zensmu-report.md"),
-                );
-            });
-
-            // Status note
-            if let Some((msg, is_ok)) = &app.report_modal.status_note {
-                ui.add_space(4.0);
-                let color = if *is_ok { ACCENT_EMERALD } else { ACCENT_AMBER };
-                ui.label(RichText::new(msg).small().color(color));
-            }
-
-            ui.add_space(10.0);
             ui.separator();
             ui.add_space(6.0);
 

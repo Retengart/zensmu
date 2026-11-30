@@ -108,9 +108,10 @@ pub(super) fn render_undervolt_sweep_card(
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("CO Steps:").small().color(TEXT_MUTED));
+                let steps_w = ui.available_width().clamp(120.0, 210.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut app.sweep.steps_input)
-                        .desired_width(210.0)
+                        .desired_width(steps_w)
                         .font(egui::TextStyle::Monospace)
                         .hint_text("0,-10,-15,-20,-25,-30"),
                 );
@@ -147,9 +148,10 @@ pub(super) fn render_undervolt_sweep_card(
                 ui.selectable_value(&mut app.sweep.use_custom_cmd, true, "Custom Command");
 
                 if app.sweep.use_custom_cmd {
+                    let cmd_w = ui.available_width().clamp(140.0, 280.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut app.sweep.custom_cmd)
-                            .desired_width(280.0)
+                            .desired_width(cmd_w)
                             .font(egui::TextStyle::Monospace)
                             .hint_text("stress-ng --cpu 0 --timeout 30s"),
                     );
@@ -290,90 +292,95 @@ pub(super) fn render_undervolt_sweep_card(
 
             if !report.results.is_empty() {
                 ui.add_space(6.0);
-                egui::Grid::new("co_sweep_results_grid")
-                    .num_columns(6)
-                    .striped(true)
-                    .spacing([12.0, 5.0])
+                egui::ScrollArea::horizontal()
+                    .id_salt("co_sweep_results_scroll")
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        grid_header_row(
-                            ui,
-                            &[
-                                "CO",
-                                "Status",
-                                "Avg / Peak MHz",
-                                "Avg / Peak Temp",
-                                "Avg / Peak PPT",
-                                "MCE Delta",
-                            ],
-                        );
+                        egui::Grid::new("co_sweep_results_grid")
+                            .num_columns(6)
+                            .striped(true)
+                            .spacing([12.0, 5.0])
+                            .show(ui, |ui| {
+                                grid_header_row(
+                                    ui,
+                                    &[
+                                        "CO",
+                                        "Status",
+                                        "Avg / Peak MHz",
+                                        "Avg / Peak Temp",
+                                        "Avg / Peak PPT",
+                                        "MCE Delta",
+                                    ],
+                                );
 
-                        for row in &report.results {
-                            let status_color = match row.status {
-                                SweepStepStatus::Passed => ACCENT_EMERALD,
-                                SweepStepStatus::Cancelled => ACCENT_AMBER,
-                                _ => ACCENT_CRIMSON,
-                            };
-                            ui.label(
-                                RichText::new(format!("{:+}", row.co_margin))
-                                    .small()
-                                    .strong()
-                                    .monospace()
-                                    .color(TEXT_BRIGHT),
-                            );
-                            ui.label(
-                                RichText::new(row.status.table_label(row.exit_code))
-                                    .small()
-                                    .strong()
-                                    .monospace()
-                                    .color(status_color),
-                            );
-                            ui.label(
-                                RichText::new(format_pair(
-                                    row.avg_all_core_mhz,
-                                    row.peak_all_core_mhz,
-                                    0,
-                                    "MHz",
-                                ))
-                                .small()
-                                .monospace()
-                                .color(TEXT_PRIMARY),
-                            );
-                            ui.label(
-                                RichText::new(format_pair(
-                                    row.avg_temp_c,
-                                    row.peak_temp_c,
-                                    1,
-                                    "°C",
-                                ))
-                                .small()
-                                .monospace()
-                                .color(TEXT_PRIMARY),
-                            );
-                            ui.label(
-                                RichText::new(format_pair(
-                                    row.avg_power_w,
-                                    row.peak_power_w,
-                                    1,
-                                    "W",
-                                ))
-                                .small()
-                                .monospace()
-                                .color(TEXT_PRIMARY),
-                            );
-                            let has_mce = row.mce_delta_corrected > 0
-                                || row.mce_delta_uncorrected > 0
-                                || !row.new_mce_lines.is_empty();
-                            ui.label(
-                                RichText::new(format!(
-                                    "CE +{} · UE +{}",
-                                    row.mce_delta_corrected, row.mce_delta_uncorrected
-                                ))
-                                .small()
-                                .monospace()
-                                .color(if has_mce { ACCENT_CRIMSON } else { TEXT_MUTED }),
-                            );
-                            ui.end_row();
-                        }
+                                for row in &report.results {
+                                    let status_color = match row.status {
+                                        SweepStepStatus::Passed => ACCENT_EMERALD,
+                                        SweepStepStatus::Cancelled => ACCENT_AMBER,
+                                        _ => ACCENT_CRIMSON,
+                                    };
+                                    ui.label(
+                                        RichText::new(format!("{:+}", row.co_margin))
+                                            .small()
+                                            .strong()
+                                            .monospace()
+                                            .color(TEXT_BRIGHT),
+                                    );
+                                    ui.label(
+                                        RichText::new(row.status.table_label(row.exit_code))
+                                            .small()
+                                            .strong()
+                                            .monospace()
+                                            .color(status_color),
+                                    );
+                                    ui.label(
+                                        RichText::new(format_pair(
+                                            row.avg_all_core_mhz,
+                                            row.peak_all_core_mhz,
+                                            0,
+                                            "MHz",
+                                        ))
+                                        .small()
+                                        .monospace()
+                                        .color(TEXT_PRIMARY),
+                                    );
+                                    ui.label(
+                                        RichText::new(format_pair(
+                                            row.avg_temp_c,
+                                            row.peak_temp_c,
+                                            1,
+                                            "°C",
+                                        ))
+                                        .small()
+                                        .monospace()
+                                        .color(TEXT_PRIMARY),
+                                    );
+                                    ui.label(
+                                        RichText::new(format_pair(
+                                            row.avg_power_w,
+                                            row.peak_power_w,
+                                            1,
+                                            "W",
+                                        ))
+                                        .small()
+                                        .monospace()
+                                        .color(TEXT_PRIMARY),
+                                    );
+                                    let has_mce = row.mce_delta_corrected > 0
+                                        || row.mce_delta_uncorrected > 0
+                                        || !row.new_mce_lines.is_empty();
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "CE +{} · UE +{}",
+                                            row.mce_delta_corrected, row.mce_delta_uncorrected
+                                        ))
+                                        .small()
+                                        .monospace()
+                                        .color(if has_mce { ACCENT_CRIMSON } else { TEXT_MUTED }),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
                     });
             }
 

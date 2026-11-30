@@ -252,98 +252,112 @@ pub(super) fn render_core_cycler_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &eg
                 let multi_pass =
                     report.passes_completed > 1 || report.results.iter().any(|r| r.pass > 1);
                 ui.add_space(6.0);
-                egui::Grid::new("co_bench_results_grid")
-                    .num_columns(5)
-                    .striped(true)
-                    .spacing([14.0, 5.0])
+                egui::ScrollArea::horizontal()
+                    .id_salt("co_bench_results_scroll")
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        grid_header_row(
-                            ui,
-                            &["Core / Result", "Peak Clock", "Peak Temp", "MCE Delta", "Detail"],
-                        );
+                        egui::Grid::new("co_bench_results_grid")
+                            .num_columns(5)
+                            .striped(true)
+                            .spacing([14.0, 5.0])
+                            .show(ui, |ui| {
+                                grid_header_row(
+                                    ui,
+                                    &[
+                                        "Core / Result",
+                                        "Peak Clock",
+                                        "Peak Temp",
+                                        "MCE Delta",
+                                        "Detail",
+                                    ],
+                                );
 
-                        for res in &report.results {
-                            let (status_tag, status_color) = match res.status {
-                                CoreBenchStatus::Passed => ("PASS", ACCENT_EMERALD),
-                                CoreBenchStatus::FailedMce => ("FAIL (MCE)", ACCENT_CRIMSON),
-                                CoreBenchStatus::FailedCompute => {
-                                    ("FAIL (COMPUTE)", ACCENT_CRIMSON)
-                                }
-                                CoreBenchStatus::Cancelled => ("CANCELLED", ACCENT_AMBER),
-                            };
-                            let core_label = if multi_pass {
-                                format!("P{} C{} {status_tag}", res.pass, res.core_index)
-                            } else {
-                                format!("C{} {status_tag}", res.core_index)
-                            };
-                            ui.label(
-                                RichText::new(core_label)
-                                    .small()
-                                    .strong()
-                                    .monospace()
-                                    .color(status_color),
-                            );
-
-                            let freq_text = res
-                                .peak_freq_mhz
-                                .map(|mhz| format!("{mhz:.0} MHz"))
-                                .unwrap_or_else(|| "—".into());
-                            ui.label(
-                                RichText::new(freq_text)
-                                    .small()
-                                    .monospace()
-                                    .color(TEXT_PRIMARY),
-                            );
-
-                            let temp_text = res
-                                .peak_temp_c
-                                .map(|c| format!("{c:.1} °C"))
-                                .unwrap_or_else(|| "—".into());
-                            ui.label(
-                                RichText::new(temp_text)
-                                    .small()
-                                    .monospace()
-                                    .color(TEXT_PRIMARY),
-                            );
-
-                            let has_mce = res.mce_delta_corrected > 0
-                                || res.mce_delta_uncorrected > 0
-                                || !res.new_mce_lines.is_empty();
-                            let mce_text = if !res.new_mce_lines.is_empty() {
-                                format!(
-                                    "CE +{} · UE +{} · {} log",
-                                    res.mce_delta_corrected,
-                                    res.mce_delta_uncorrected,
-                                    res.new_mce_lines.len()
-                                )
-                            } else {
-                                format!(
-                                    "CE +{} · UE +{}",
-                                    res.mce_delta_corrected, res.mce_delta_uncorrected
-                                )
-                            };
-                            ui.label(
-                                RichText::new(mce_text)
-                                    .small()
-                                    .monospace()
-                                    .color(if has_mce { ACCENT_CRIMSON } else { TEXT_MUTED }),
-                            );
-
-                            let detail_text = match &res.error {
-                                Some(err) => err.clone(),
-                                None => format!("{:.1}s · {} iter", res.duration_secs, res.iterations),
-                            };
-                            ui.label(
-                                RichText::new(detail_text)
-                                    .small()
-                                    .color(if res.error.is_some() {
-                                        ACCENT_CRIMSON
+                                for res in &report.results {
+                                    let (status_tag, status_color) = match res.status {
+                                        CoreBenchStatus::Passed => ("PASS", ACCENT_EMERALD),
+                                        CoreBenchStatus::FailedMce => ("FAIL (MCE)", ACCENT_CRIMSON),
+                                        CoreBenchStatus::FailedCompute => {
+                                            ("FAIL (COMPUTE)", ACCENT_CRIMSON)
+                                        }
+                                        CoreBenchStatus::Cancelled => ("CANCELLED", ACCENT_AMBER),
+                                    };
+                                    let core_label = if multi_pass {
+                                        format!("P{} C{} {status_tag}", res.pass, res.core_index)
                                     } else {
-                                        TEXT_MUTED
-                                    }),
-                            );
-                            ui.end_row();
-                        }
+                                        format!("C{} {status_tag}", res.core_index)
+                                    };
+                                    ui.label(
+                                        RichText::new(core_label)
+                                            .small()
+                                            .strong()
+                                            .monospace()
+                                            .color(status_color),
+                                    );
+
+                                    let freq_text = res
+                                        .peak_freq_mhz
+                                        .map(|mhz| format!("{mhz:.0} MHz"))
+                                        .unwrap_or_else(|| "—".into());
+                                    ui.label(
+                                        RichText::new(freq_text)
+                                            .small()
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    );
+
+                                    let temp_text = res
+                                        .peak_temp_c
+                                        .map(|c| format!("{c:.1} °C"))
+                                        .unwrap_or_else(|| "—".into());
+                                    ui.label(
+                                        RichText::new(temp_text)
+                                            .small()
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    );
+
+                                    let has_mce = res.mce_delta_corrected > 0
+                                        || res.mce_delta_uncorrected > 0
+                                        || !res.new_mce_lines.is_empty();
+                                    let mce_text = if !res.new_mce_lines.is_empty() {
+                                        format!(
+                                            "CE +{} · UE +{} · {} log",
+                                            res.mce_delta_corrected,
+                                            res.mce_delta_uncorrected,
+                                            res.new_mce_lines.len()
+                                        )
+                                    } else {
+                                        format!(
+                                            "CE +{} · UE +{}",
+                                            res.mce_delta_corrected, res.mce_delta_uncorrected
+                                        )
+                                    };
+                                    ui.label(
+                                        RichText::new(mce_text)
+                                            .small()
+                                            .monospace()
+                                            .color(if has_mce { ACCENT_CRIMSON } else { TEXT_MUTED }),
+                                    );
+
+                                    let detail_text = match &res.error {
+                                        Some(err) => err.clone(),
+                                        None => format!(
+                                            "{:.1}s · {} iter",
+                                            res.duration_secs, res.iterations
+                                        ),
+                                    };
+                                    ui.label(
+                                        RichText::new(detail_text)
+                                            .small()
+                                            .color(if res.error.is_some() {
+                                                ACCENT_CRIMSON
+                                            } else {
+                                                TEXT_MUTED
+                                            }),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
                     });
             }
         }

@@ -75,11 +75,15 @@ pub(super) fn render_persistence_card(
         );
 
         ui.add_space(6.0);
-        egui::Grid::new("persist_status_grid")
-            .num_columns(2)
-            .striped(true)
-            .spacing([16.0, 6.0])
+        egui::ScrollArea::horizontal()
+            .id_salt("persist_status_scroll")
+            .auto_shrink([false, true])
             .show(ui, |ui| {
+                egui::Grid::new("persist_status_grid")
+                    .num_columns(2)
+                    .striped(true)
+                    .spacing([16.0, 6.0])
+                    .show(ui, |ui| {
                 // 1. Active Profile
                 ui.label(
                     RichText::new(format!("Active Profile ({active_path})"))
@@ -207,6 +211,7 @@ pub(super) fn render_persistence_card(
                     ui.label(RichText::new("Clean").small().strong().color(ACCENT_EMERALD));
                 }
                 ui.end_row();
+                    });
             });
 
         ui.add_space(10.0);

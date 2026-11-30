@@ -174,6 +174,7 @@ pub(super) fn render_apu_limit_row(
     unit: &str,
     accent: Color32,
 ) {
+    let bar_w = (ui.available_width() - 56.0).clamp(64.0, 165.0);
     ui.label(RichText::new(label).strong().color(TEXT_MUTED));
     match (value, limit) {
         (Some(val), Some(lim)) if lim > 0.0 => {
@@ -186,7 +187,6 @@ pub(super) fn render_apu_limit_row(
                     .color(TEXT_PRIMARY),
             );
             ui.horizontal(|ui| {
-                let bar_w = (ui.available_width() - 56.0).clamp(80.0, 165.0);
                 ui.add(
                     egui::ProgressBar::new(frac)
                         .desired_width(bar_w)
@@ -212,7 +212,7 @@ pub(super) fn render_apu_limit_row(
             ui.horizontal(|ui| {
                 ui.add(
                     egui::ProgressBar::new(0.0)
-                        .desired_width(165.0)
+                        .desired_width(bar_w)
                         .desired_height(8.0)
                         .corner_radius(egui::CornerRadius::same(4)),
                 );
@@ -240,7 +240,7 @@ pub(super) fn render_apu_limit_row(
             ui.horizontal(|ui| {
                 ui.add(
                     egui::ProgressBar::new(0.0)
-                        .desired_width(165.0)
+                        .desired_width(bar_w)
                         .desired_height(8.0)
                         .corner_radius(egui::CornerRadius::same(4)),
                 );
@@ -257,7 +257,7 @@ pub(super) fn render_apu_limit_row(
             ui.horizontal(|ui| {
                 ui.add(
                     egui::ProgressBar::new(0.0)
-                        .desired_width(165.0)
+                        .desired_width(bar_w)
                         .desired_height(8.0)
                         .corner_radius(egui::CornerRadius::same(4)),
                 );

@@ -29,20 +29,36 @@ pub(super) fn draw_co_shaper_tab(frame: &mut Frame, area: Rect, app: &App, hw: &
         }
     }
 
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(54), Constraint::Percentage(46)])
-        .split(area);
+    if area.width >= 80 {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(54), Constraint::Percentage(46)])
+            .split(area);
 
-    draw_co_table(frame, cols[0], app, hw);
+        draw_co_table(frame, cols[0], app, hw);
 
-    let right = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
-        .split(cols[1]);
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
+            .split(cols[1]);
 
-    draw_shaper_matrix(frame, right[0], app, hw);
-    draw_fused_pbo_table(frame, right[1], app, hw);
+        draw_shaper_matrix(frame, right[0], app, hw);
+        draw_fused_pbo_table(frame, right[1], app, hw);
+    } else {
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
+            .split(area);
+
+        draw_co_table(frame, rows[0], app, hw);
+
+        let bottom = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
+            .split(rows[1]);
+        draw_shaper_matrix(frame, bottom[0], app, hw);
+        draw_fused_pbo_table(frame, bottom[1], app, hw);
+    }
 }
 
 pub(super) fn draw_unprivileged_tab3(
@@ -169,67 +185,107 @@ pub(super) fn draw_co_table(frame: &mut Frame, area: Rect, app: &App, hw: &Hardw
                 .map(|p| p.core_perf_scores.as_slice())
                 .unwrap_or(&[]);
 
+            let compact_co = area.width < 56;
+            let bar_half = if compact_co { 4 } else { 6 };
+
             let rows: Vec<Row<'_>> = co_snap
                 .cores
                 .iter()
                 .map(|c| {
                     let color = margin_color(c.margin);
-                    let bar = format_co_bar(c.margin, max_abs, 6);
+                    let bar = format_co_bar(c.margin, max_abs, bar_half);
                     let rank = perf_scores
                         .iter()
                         .find(|(idx, _)| *idx == c.core_index)
                         .map(|(_, rank)| format!("#{rank}"))
                         .unwrap_or_else(|| "—".to_string());
 
-                    Row::new(vec![
-                        Cell::from(format!("C{}", c.core_index)).style(
-                            Style::default()
-                                .fg(palette::FG)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Cell::from(c.ccd.to_string()).style(Style::default().fg(palette::MUTED)),
-                        Cell::from(c.core_in_ccd.to_string())
-                            .style(Style::default().fg(palette::MUTED)),
-                        Cell::from(format_linux_cpus(&c.linux_cpus))
-                            .style(Style::default().fg(palette::DIM)),
-                        Cell::from(format!("{:>4}", format_signed_margin(c.margin)))
-                            .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
-                        Cell::from(bar).style(Style::default().fg(color)),
-                        Cell::from(rank).style(Style::default().fg(palette::TEAL)),
-                    ])
+                    if compact_co {
+                        Row::new(vec![
+                            Cell::from(format!("C{}", c.core_index)).style(
+                                Style::default()
+                                    .fg(palette::FG)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                            Cell::from(c.ccd.to_string())
+                                .style(Style::default().fg(palette::MUTED)),
+                            Cell::from(format!("{:>4}", format_signed_margin(c.margin)))
+                                .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
+                            Cell::from(bar).style(Style::default().fg(color)),
+                            Cell::from(rank).style(Style::default().fg(palette::TEAL)),
+                        ])
+                    } else {
+                        Row::new(vec![
+                            Cell::from(format!("C{}", c.core_index)).style(
+                                Style::default()
+                                    .fg(palette::FG)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                            Cell::from(c.ccd.to_string())
+                                .style(Style::default().fg(palette::MUTED)),
+                            Cell::from(c.core_in_ccd.to_string())
+                                .style(Style::default().fg(palette::MUTED)),
+                            Cell::from(format_linux_cpus(&c.linux_cpus))
+                                .style(Style::default().fg(palette::DIM)),
+                            Cell::from(format!("{:>4}", format_signed_margin(c.margin)))
+                                .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
+                            Cell::from(bar).style(Style::default().fg(color)),
+                            Cell::from(rank).style(Style::default().fg(palette::TEAL)),
+                        ])
+                    }
                 })
                 .collect();
 
-            let header = Row::new(vec![
-                "Core",
-                "CCD",
-                "InCCD",
-                "CPUs",
-                "CO",
-                "Offset Bar",
-                "Rank",
-            ])
-            .style(
-                Style::default()
-                    .fg(palette::MUTED)
-                    .add_modifier(Modifier::BOLD),
-            );
+            if compact_co {
+                let header = Row::new(vec!["Core", "CCD", "CO", "Bar", "Rank"]).style(
+                    Style::default()
+                        .fg(palette::MUTED)
+                        .add_modifier(Modifier::BOLD),
+                );
+                let widths = [
+                    Constraint::Length(4),
+                    Constraint::Length(3),
+                    Constraint::Length(4),
+                    Constraint::Length(12),
+                    Constraint::Min(4),
+                ];
+                let table = Table::new(rows, widths)
+                    .header(header)
+                    .block(block)
+                    .column_spacing(1);
+                frame.render_widget(table, area);
+            } else {
+                let header = Row::new(vec![
+                    "Core",
+                    "CCD",
+                    "InCCD",
+                    "CPUs",
+                    "CO",
+                    "Offset Bar",
+                    "Rank",
+                ])
+                .style(
+                    Style::default()
+                        .fg(palette::MUTED)
+                        .add_modifier(Modifier::BOLD),
+                );
 
-            let widths = [
-                Constraint::Length(5),
-                Constraint::Length(4),
-                Constraint::Length(5),
-                Constraint::Length(8),
-                Constraint::Length(5),
-                Constraint::Length(16),
-                Constraint::Min(4),
-            ];
+                let widths = [
+                    Constraint::Length(5),
+                    Constraint::Length(4),
+                    Constraint::Length(5),
+                    Constraint::Length(8),
+                    Constraint::Length(5),
+                    Constraint::Length(16),
+                    Constraint::Min(4),
+                ];
 
-            let table = Table::new(rows, widths)
-                .header(header)
-                .block(block)
-                .column_spacing(1);
-            frame.render_widget(table, area);
+                let table = Table::new(rows, widths)
+                    .header(header)
+                    .block(block)
+                    .column_spacing(1);
+                frame.render_widget(table, area);
+            }
         }
         other => {
             render_mailbox_placeholder(
@@ -390,7 +446,8 @@ pub(super) fn draw_fused_pbo_table(frame: &mut Frame, area: Rect, app: &App, hw:
             ));
             rows.push(kv_row("Platform Flags", flags_str, palette::GREEN));
 
-            let widths = [Constraint::Length(20), Constraint::Min(16)];
+            let label_w = if area.width < 44 { 15 } else { 20 };
+            let widths = [Constraint::Length(label_w), Constraint::Min(12)];
             let table = Table::new(rows, widths).block(block).column_spacing(1);
             frame.render_widget(table, area);
         }

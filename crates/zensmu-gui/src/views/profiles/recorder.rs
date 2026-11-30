@@ -255,54 +255,59 @@ pub(super) fn render_recorder_card(
         );
 
         ui.add_space(6.0);
-        egui::Grid::new("recorder_daemon_grid")
-            .num_columns(2)
-            .striped(true)
-            .spacing([16.0, 6.0])
+        egui::ScrollArea::horizontal()
+            .id_salt("recorder_daemon_scroll")
+            .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.label(
-                    RichText::new("User service state")
-                        .small()
-                        .color(TEXT_MUTED),
-                );
-                let state_color = if daemon.active {
-                    ACCENT_EMERALD
-                } else if daemon.enabled {
-                    ACCENT_CYAN
-                } else if !daemon.installed || daemon.state == "failed" {
-                    ACCENT_AMBER
-                } else {
-                    TEXT_MUTED
-                };
-                ui.label(
-                    RichText::new(&daemon.state)
-                        .small()
-                        .monospace()
-                        .strong()
-                        .color(state_color),
-                );
-                ui.end_row();
+                egui::Grid::new("recorder_daemon_grid")
+                    .num_columns(2)
+                    .striped(true)
+                    .spacing([16.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("User service state")
+                                .small()
+                                .color(TEXT_MUTED),
+                        );
+                        let state_color = if daemon.active {
+                            ACCENT_EMERALD
+                        } else if daemon.enabled {
+                            ACCENT_CYAN
+                        } else if !daemon.installed || daemon.state == "failed" {
+                            ACCENT_AMBER
+                        } else {
+                            TEXT_MUTED
+                        };
+                        ui.label(
+                            RichText::new(&daemon.state)
+                                .small()
+                                .monospace()
+                                .strong()
+                                .color(state_color),
+                        );
+                        ui.end_row();
 
-                ui.label(
-                    RichText::new("Default daemon log")
-                        .small()
-                        .color(TEXT_MUTED),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(&daemon_output_path)
-                            .small()
-                            .monospace()
-                            .color(TEXT_PRIMARY),
-                    );
-                    if ui.add(egui::Button::new("Copy Path").small()).clicked() {
-                        copy_path = Some((
-                            daemon_output_path.clone(),
-                            "Copied daemon recording path to clipboard.",
-                        ));
-                    }
-                });
-                ui.end_row();
+                        ui.label(
+                            RichText::new("Default daemon log")
+                                .small()
+                                .color(TEXT_MUTED),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(&daemon_output_path)
+                                    .small()
+                                    .monospace()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            if ui.add(egui::Button::new("Copy Path").small()).clicked() {
+                                copy_path = Some((
+                                    daemon_output_path.clone(),
+                                    "Copied daemon recording path to clipboard.",
+                                ));
+                            }
+                        });
+                        ui.end_row();
+                    });
             });
     });
 

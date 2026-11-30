@@ -257,7 +257,7 @@ pub(super) fn draw_tune_telemetry_strip(frame: &mut Frame, area: Rect, app: &App
     } else {
         vec![line1]
     };
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 }
 
 pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareContext) {
@@ -371,11 +371,19 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
             .add_modifier(Modifier::BOLD),
     );
 
-    let widths = [
-        Constraint::Min(24),
-        Constraint::Length(11),
-        Constraint::Length(22),
-    ];
+    let widths = if inner.width < 58 {
+        [
+            Constraint::Min(16),
+            Constraint::Length(9),
+            Constraint::Min(14),
+        ]
+    } else {
+        [
+            Constraint::Min(24),
+            Constraint::Length(11),
+            Constraint::Length(22),
+        ]
+    };
 
     let table = Table::new(table_rows, widths)
         .header(header)

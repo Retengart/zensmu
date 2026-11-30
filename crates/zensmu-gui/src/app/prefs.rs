@@ -53,7 +53,7 @@ impl GuiPrefs {
         self.sidebar_width = self
             .sidebar_width
             .filter(|w| w.is_finite())
-            .map(|w| w.clamp(210.0, 340.0));
+            .map(|w| w.clamp(176.0, 340.0));
         self
     }
 

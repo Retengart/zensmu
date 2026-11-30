@@ -32,18 +32,22 @@ pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &H
     let gauge_height = if has_apu_telemetry(snap) {
         if area.height >= 28 {
             9
-        } else {
+        } else if area.height >= 20 {
             7
+        } else {
+            6
         }
-    } else {
+    } else if area.height >= 16 {
         6
+    } else {
+        5
     };
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(gauge_height),
-            Constraint::Percentage(40),
-            Constraint::Min(8),
+            Constraint::Percentage(36),
+            Constraint::Min(7),
         ])
         .split(area);
 
@@ -85,13 +89,23 @@ pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &H
         thermal_color(tctl_cur, tctl_lim),
     );
 
-    let bottom_cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(46), Constraint::Percentage(54)])
-        .split(rows[2]);
+    if rows[2].width >= 74 {
+        let bottom_cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
+            .split(rows[2]);
 
-    draw_clocks_voltages_summary(frame, bottom_cols[0], app);
-    draw_co_pbo_summary(frame, bottom_cols[1], app, hw);
+        draw_clocks_voltages_summary(frame, bottom_cols[0], app);
+        draw_co_pbo_summary(frame, bottom_cols[1], app, hw);
+    } else {
+        let bottom_rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(rows[2]);
+
+        draw_clocks_voltages_summary(frame, bottom_rows[0], app);
+        draw_co_pbo_summary(frame, bottom_rows[1], app, hw);
+    }
 }
 
 pub(super) struct GaugeSpec<'a> {
@@ -335,13 +349,19 @@ pub(super) fn draw_power_thermal_gauges(frame: &mut Frame, area: Rect, app: &App
         is_thermal: true,
     });
 
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(inner);
+    if inner.width < 68 {
+        let mut combined = left_specs;
+        combined.extend(right_specs);
+        render_gauge_column(frame, inner, 7, &combined);
+    } else {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(inner);
 
-    render_gauge_column(frame, cols[0], 7, &left_specs);
-    render_gauge_column(frame, cols[1], 7, &right_specs);
+        render_gauge_column(frame, cols[0], 7, &left_specs);
+        render_gauge_column(frame, cols[1], 7, &right_specs);
+    }
 }
 
 pub(super) fn draw_clocks_voltages_summary(frame: &mut Frame, area: Rect, app: &App) {
@@ -417,12 +437,22 @@ pub(super) fn draw_clocks_voltages_summary(frame: &mut Frame, area: Rect, app: &
         ]),
     ];
 
-    let widths = [
-        Constraint::Length(7),
-        Constraint::Percentage(42),
-        Constraint::Length(11),
-        Constraint::Percentage(40),
-    ];
+    let compact_cv = inner.width < 40;
+    let widths = if compact_cv {
+        [
+            Constraint::Length(5),
+            Constraint::Min(8),
+            Constraint::Length(9),
+            Constraint::Min(7),
+        ]
+    } else {
+        [
+            Constraint::Length(7),
+            Constraint::Percentage(42),
+            Constraint::Length(11),
+            Constraint::Percentage(40),
+        ]
+    };
 
     let table = Table::new(rows, widths).column_spacing(1);
     frame.render_widget(table, inner);

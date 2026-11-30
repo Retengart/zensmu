@@ -339,3 +339,103 @@ fn tui_test_sweep_tab_controls_dry_run_modal_results_and_markdown_export() {
     assert!(text.contains("P1 C0"));
     assert!(text.contains("PASS"));
 }
+
+#[test]
+fn tui_responsive_across_ultra_narrow_standard_and_wide_terminals() {
+    use super::super::bench::TuiTestMode;
+    use zensmu_core::bench::sweep::{SweepReport, SweepStepResult, SweepStepStatus};
+
+    let (transport, hw) = mock_9700x();
+    let mut app = App::new(500);
+    app.test_allow_writes = true;
+    app.poll_telemetry(&transport, &hw);
+    app.refresh_mailbox(&transport, &hw);
+    app.bench.mode = TuiTestMode::UndervoltSweep;
+    app.bench.sweep_report = Some(SweepReport {
+        cpu_brand: Some("AMD Ryzen 7 9700X".into()),
+        codename: "granite-ridge".into(),
+        workload_label: "built-in all-core mixed (30s, 16 thread(s))".into(),
+        total_duration_secs: 63.0,
+        passed: true,
+        cancelled: false,
+        dmesg_readable: true,
+        last_passed_co: Some(-20),
+        restored_state: Some("restored pre-sweep SMU snapshot (1 op(s))".into()),
+        results: vec![SweepStepResult {
+            step_index: 1,
+            co_margin: -20,
+            status: SweepStepStatus::Passed,
+            exit_code: None,
+            duration_secs: 30.0,
+            iterations: Some(900),
+            peak_temp_c: Some(74.2),
+            avg_temp_c: Some(72.0),
+            peak_all_core_mhz: Some(5320.0),
+            avg_all_core_mhz: Some(5260.0),
+            peak_power_w: Some(88.0),
+            avg_power_w: Some(86.4),
+            mce_delta_corrected: 0,
+            mce_delta_uncorrected: 0,
+            new_mce_lines: Vec::new(),
+            error: None,
+        }],
+    });
+
+    for (w, h) in [(60u16, 18u16), (80, 24), (100, 30), (120, 36), (180, 48)] {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+
+        for tab in [
+            ViewTab::Overview,
+            ViewTab::ClocksVolts,
+            ViewTab::CoShaper,
+            ViewTab::Tune,
+            ViewTab::TestSweep,
+        ] {
+            app.active_tab = tab;
+            app.show_help = false;
+            terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+            let text = buffer_text(&terminal);
+
+            // Header must always show Tab 5 without clipping off the right edge.
+            assert!(
+                text.contains("[5:Tst]")
+                    || text.contains("[5:Test]")
+                    || text.contains("[5:Test & Sweep]"),
+                "Tab 5 clipped from header at {w}x{h} on {tab:?}:\n{text}"
+            );
+
+            match tab {
+                ViewTab::Overview => {
+                    assert!(text.contains("PPT"), "missing PPT gauge at {w}x{h}");
+                    assert!(text.contains("Tctl"), "missing Tctl gauge at {w}x{h}");
+                    assert!(text.contains("FCLK"), "missing FCLK summary at {w}x{h}");
+                }
+                ViewTab::CoShaper => {
+                    assert!(
+                        text.contains("Rank"),
+                        "CO table Rank column clipped at {w}x{h}:\n{text}"
+                    );
+                    assert!(
+                        text.contains("Fused PPT"),
+                        "Fused PBO table missing at {w}x{h}:\n{text}"
+                    );
+                }
+                ViewTab::TestSweep => {
+                    assert!(
+                        text.contains("Post[k]:"),
+                        "Sweep controls clipped Post[k] at {w}x{h}:\n{text}"
+                    );
+                    assert!(
+                        text.contains("CE/UE") || text.contains("MCE Delta"),
+                        "Sweep results MCE column clipped at {w}x{h}:\n{text}"
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        // Help overlay must render cleanly at every size.
+        app.show_help = true;
+        terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    }
+}

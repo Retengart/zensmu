@@ -15,14 +15,21 @@ use zensmu_core::hw::identity::HardwareContext;
 
 pub(super) fn draw_test_sweep_tab(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareContext) {
     let has_progress = app.bench.running;
+    let controls_h = if area.width < 72 {
+        7
+    } else if area.width < 112 {
+        6
+    } else {
+        5
+    };
     let constraints = if has_progress {
         vec![
-            Constraint::Length(5),
+            Constraint::Length(controls_h),
             Constraint::Length(3),
-            Constraint::Min(6),
+            Constraint::Min(5),
         ]
     } else {
-        vec![Constraint::Length(5), Constraint::Min(6)]
+        vec![Constraint::Length(controls_h), Constraint::Min(6)]
     };
 
     let chunks = Layout::default()
@@ -153,7 +160,7 @@ fn draw_controls_panel(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareCo
                     format!("{}s", app.bench.sweep_cooldown_secs),
                     Style::default().fg(palette::CYAN),
                 ),
-                Span::styled("  Post [k]: ", Style::default().fg(palette::MUTED)),
+                Span::styled("  Post[k]: ", Style::default().fg(palette::MUTED)),
                 Span::styled(
                     if app.bench.keep_last_passed {
                         "Keep best"
@@ -193,7 +200,7 @@ fn draw_controls_panel(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareCo
     };
 
     frame.render_widget(
-        Paragraph::new(vec![mode_line, config_line, hint_line]),
+        Paragraph::new(vec![mode_line, config_line, hint_line]).wrap(Wrap { trim: true }),
         inner,
     );
 }
@@ -355,27 +362,43 @@ fn draw_core_cycler_results(frame: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
 
-    let header = Row::new(vec![
-        "Core",
-        "Status",
-        "Peak Clock",
-        "Peak Temp",
-        "MCE Delta",
-        "Detail",
-    ])
+    let compact_cc = inner.width < 74;
+    let header = if compact_cc {
+        Row::new(vec!["Core", "Status", "Clock", "Temp", "MCE", "Detail"])
+    } else {
+        Row::new(vec![
+            "Core",
+            "Status",
+            "Peak Clock",
+            "Peak Temp",
+            "MCE Delta",
+            "Detail",
+        ])
+    }
     .style(
         Style::default()
             .fg(palette::MUTED)
             .add_modifier(Modifier::BOLD),
     );
-    let widths = [
-        Constraint::Length(8),
-        Constraint::Length(14),
-        Constraint::Length(11),
-        Constraint::Length(10),
-        Constraint::Length(12),
-        Constraint::Min(14),
-    ];
+    let widths = if compact_cc {
+        [
+            Constraint::Length(6),
+            Constraint::Length(10),
+            Constraint::Length(9),
+            Constraint::Length(7),
+            Constraint::Length(9),
+            Constraint::Min(10),
+        ]
+    } else {
+        [
+            Constraint::Length(8),
+            Constraint::Length(14),
+            Constraint::Length(11),
+            Constraint::Length(10),
+            Constraint::Length(12),
+            Constraint::Min(14),
+        ]
+    };
     let table = Table::new(rows, widths).header(header).column_spacing(1);
     frame.render_widget(table, inner);
 }
@@ -409,6 +432,7 @@ fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
         .constraints([Constraint::Min(3), Constraint::Length(2)])
         .split(inner);
 
+    let compact_cols = inner.width < 84;
     let rows: Vec<Row<'_>> = report
         .results
         .iter()
@@ -418,6 +442,35 @@ fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
                 SweepStepStatus::Cancelled => palette::YELLOW,
                 _ => palette::RED,
             };
+            let mhz_cell = if compact_cols {
+                r.avg_all_core_mhz
+                    .map(|m| format!("{m:.0}"))
+                    .unwrap_or_else(|| "—".into())
+            } else {
+                format_pair(r.avg_all_core_mhz, r.peak_all_core_mhz, 0, "MHz")
+            };
+            let temp_cell = if compact_cols {
+                r.peak_temp_c
+                    .map(|t| format!("{t:.1}°"))
+                    .unwrap_or_else(|| "—".into())
+            } else {
+                format_pair(r.avg_temp_c, r.peak_temp_c, 1, "°C")
+            };
+            let pwr_cell = if compact_cols {
+                r.peak_power_w
+                    .map(|w| format!("{w:.0}W"))
+                    .unwrap_or_else(|| "—".into())
+            } else {
+                format_pair(r.avg_power_w, r.peak_power_w, 1, "W")
+            };
+            let mce_cell = if compact_cols {
+                format!("{}/{}", r.mce_delta_corrected, r.mce_delta_uncorrected)
+            } else {
+                format!(
+                    "CE+{} UE+{}",
+                    r.mce_delta_corrected, r.mce_delta_uncorrected
+                )
+            };
             Row::new(vec![
                 Cell::from(format!("{:+}", r.co_margin)).style(
                     Style::default()
@@ -426,22 +479,10 @@ fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
                 ),
                 Cell::from(r.status.table_label(r.exit_code))
                     .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
-                Cell::from(format_pair(
-                    r.avg_all_core_mhz,
-                    r.peak_all_core_mhz,
-                    0,
-                    "MHz",
-                ))
-                .style(Style::default().fg(palette::CYAN)),
-                Cell::from(format_pair(r.avg_temp_c, r.peak_temp_c, 1, "°C"))
-                    .style(Style::default().fg(palette::YELLOW)),
-                Cell::from(format_pair(r.avg_power_w, r.peak_power_w, 1, "W"))
-                    .style(Style::default().fg(palette::TEAL)),
-                Cell::from(format!(
-                    "CE+{} UE+{}",
-                    r.mce_delta_corrected, r.mce_delta_uncorrected
-                ))
-                .style(Style::default().fg(
+                Cell::from(mhz_cell).style(Style::default().fg(palette::CYAN)),
+                Cell::from(temp_cell).style(Style::default().fg(palette::YELLOW)),
+                Cell::from(pwr_cell).style(Style::default().fg(palette::TEAL)),
+                Cell::from(mce_cell).style(Style::default().fg(
                     if r.mce_delta_corrected > 0 || r.mce_delta_uncorrected > 0 {
                         palette::RED
                     } else {
@@ -452,27 +493,42 @@ fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
 
-    let header = Row::new(vec![
-        "CO",
-        "Status",
-        "Avg/Peak MHz",
-        "Avg/Peak °C",
-        "Avg/Peak W",
-        "MCE Delta",
-    ])
+    let header = if compact_cols {
+        Row::new(vec!["CO", "Status", "MHz", "Peak°C", "PeakW", "CE/UE"])
+    } else {
+        Row::new(vec![
+            "CO",
+            "Status",
+            "Avg/Peak MHz",
+            "Avg/Peak °C",
+            "Avg/Peak W",
+            "MCE Delta",
+        ])
+    }
     .style(
         Style::default()
             .fg(palette::MUTED)
             .add_modifier(Modifier::BOLD),
     );
-    let widths = [
-        Constraint::Length(6),
-        Constraint::Length(14),
-        Constraint::Length(17),
-        Constraint::Length(15),
-        Constraint::Length(15),
-        Constraint::Min(11),
-    ];
+    let widths = if compact_cols {
+        [
+            Constraint::Length(5),
+            Constraint::Length(12),
+            Constraint::Length(6),
+            Constraint::Length(7),
+            Constraint::Length(6),
+            Constraint::Min(6),
+        ]
+    } else {
+        [
+            Constraint::Length(6),
+            Constraint::Length(14),
+            Constraint::Length(17),
+            Constraint::Length(15),
+            Constraint::Length(15),
+            Constraint::Min(11),
+        ]
+    };
     let table = Table::new(rows, widths).header(header).column_spacing(1);
     frame.render_widget(table, split[0]);
 

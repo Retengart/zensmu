@@ -733,3 +733,152 @@ fn keyboard_shortcuts_switch_tabs_and_toggle_pause() {
     send_ctrl_key(&mut app, egui::Key::P);
     assert!(!app.telemetry_paused);
 }
+
+#[test]
+fn narrow_tiled_viewports_and_modals_stay_responsive_and_unclipped() {
+    use crate::elevate::{CliAction, ReportPayload};
+    use zensmu_core::report::DebugReport;
+    use zensmu_core::types::{Mailbox, PlannedOp};
+
+    let viewports = [
+        ("min-tiled 760x520 @ 100%", Vec2::new(760.0, 520.0), 1.0_f32),
+        ("tiled 800x600 @ 125%", Vec2::new(800.0, 600.0), 1.25),
+        ("zoomed 1000x660 @ 150%", Vec2::new(1000.0, 660.0), 1.50),
+        ("ultrawide 2560x1440 @ 100%", Vec2::new(2560.0, 1440.0), 1.0),
+    ];
+
+    let tabs = [
+        ("Dashboard", Tab::Dashboard),
+        ("CurveOptimizer", Tab::CurveOptimizer),
+        ("CurveShaper", Tab::CurveShaper),
+        ("PboLimits", Tab::PboLimits),
+        ("ProfilesSafety", Tab::ProfilesSafety),
+    ];
+
+    // 1. All 5 tabs on both Desktop & APU across narrow tiled, zoomed, and ultrawide viewports.
+    for (vp_name, vp, zoom) in viewports {
+        for (tab_name, tab) in tabs {
+            for (kind, hw, telem) in [
+                ("Desktop", hw_9950x3d(), telemetry_9950x3d()),
+                ("APU", hw_phoenix_apu(), telemetry_phoenix_apu()),
+            ] {
+                let ctx = egui::Context::default();
+                configure_dark_cockpit_theme(&ctx);
+                let mut app = ZensmuApp::new_for_test(Some(hw), Some(telem));
+                app.active_tab = tab;
+                let texts = render_settled_texts(&mut app, &ctx, vp, zoom, 5);
+                assert_no_text_overlaps(&texts, &format!("{kind} {tab_name} {vp_name}"));
+            }
+        }
+    }
+
+    // 2. All 3 modals at tight tiled & high-zoom viewports: footer buttons stay on-screen.
+    let modal_cases = [
+        ("min-tiled 760x520 @ 100%", Vec2::new(760.0, 520.0), 1.0_f32),
+        ("zoomed 1000x660 @ 150%", Vec2::new(1000.0, 660.0), 1.50),
+    ];
+
+    for (vp_name, vp, zoom) in modal_cases {
+        let logical_h = vp.y / zoom;
+        let logical_w = vp.x / zoom;
+
+        // Dry-run modal
+        {
+            let ctx = egui::Context::default();
+            configure_dark_cockpit_theme(&ctx);
+            let mut app = ZensmuApp::new_for_test(Some(hw_9950x3d()), Some(telemetry_9950x3d()));
+            app.pending_modal = Some(DryRunModal {
+                title: "Preview Undervolt Sweep (6 steps)".into(),
+                ops: (0..6)
+                    .map(|i| PlannedOp {
+                        description: format!("Set all-core CO margin to {}", -i * 5),
+                        mailbox: Mailbox::Rsmu,
+                        opcode: 0x07,
+                        args: [0xFFFF_FFEC, 0, 0, 0, 0, 0],
+                        current: Some("0".into()),
+                        target: format!("{}", -i * 5),
+                    })
+                    .collect(),
+                live_action: CliAction::CoSetAll {
+                    margin: -20,
+                    allow_extreme: false,
+                    dry_run: false,
+                },
+            });
+            let texts = render_settled_texts(&mut app, &ctx, vp, zoom, 5);
+            let cancel = find_text(&texts, "Cancel");
+            assert!(
+                cancel.rect.bottom() <= logical_h + 1.0 && cancel.rect.right() <= logical_w + 1.0,
+                "DryRunModal Cancel button clipped off-screen at {vp_name}: {:?} vs ({logical_w}x{logical_h})",
+                cancel.rect
+            );
+        }
+
+        // Persist confirm modal
+        {
+            let ctx = egui::Context::default();
+            configure_dark_cockpit_theme(&ctx);
+            let mut app = ZensmuApp::new_for_test(Some(hw_9950x3d()), Some(telemetry_9950x3d()));
+            app.persist_confirm = Some(PersistConfirmModal {
+                title: "Persist Live SMU & Enable Boot Service".into(),
+                summary:
+                    "Save live tuning to /etc/zensmu/active.toml and enable systemd boot apply."
+                        .into(),
+                changes: vec![
+                    "Export live SMU state and write /etc/zensmu/active.toml".into(),
+                    "Ensure `ryzen_smu` is configured in /etc/modules-load.d/zensmu.conf".into(),
+                    "Run `systemctl enable zensmu-apply.service`".into(),
+                ],
+                confirm_label: "Persist & Enable".into(),
+                is_destructive: false,
+                target: PersistConfirmTarget::EditorToml { enable: true },
+            });
+            let texts = render_settled_texts(&mut app, &ctx, vp, zoom, 5);
+            let cancel = find_text(&texts, "Cancel");
+            assert!(
+                cancel.rect.bottom() <= logical_h + 1.0 && cancel.rect.right() <= logical_w + 1.0,
+                "PersistConfirmModal Cancel button clipped off-screen at {vp_name}: {:?}",
+                cancel.rect
+            );
+        }
+
+        // Report modal
+        {
+            let ctx = egui::Context::default();
+            configure_dark_cockpit_theme(&ctx);
+            let mut app = ZensmuApp::new_for_test(Some(hw_9950x3d()), Some(telemetry_9950x3d()));
+            app.report_modal.open = true;
+            app.report_modal.payload = Some(ReportPayload::from_report(DebugReport {
+                zensmu_version: "0.6.0".into(),
+                system: zensmu_core::report::SystemBoardInfo::default(),
+                cpuid: None,
+                topology: None,
+                driver: None,
+                driver_error: None,
+                codename: Some(Codename::GraniteRidge),
+                capabilities_supported: true,
+                telemetry: None,
+                telemetry_error: None,
+                raw_pm_table_floats: Vec::new(),
+                hwmon_reference: Vec::new(),
+                rsmu_ping: None,
+                mp1_ping: None,
+                pbo_status: None,
+                pbo_error: None,
+                co_snapshot: None,
+                co_error: None,
+                shaper_state: None,
+                shaper_error: None,
+                user_note: None,
+                secure_boot: None,
+            }));
+            let texts = render_settled_texts(&mut app, &ctx, vp, zoom, 5);
+            let close = find_text(&texts, "Close");
+            assert!(
+                close.rect.bottom() <= logical_h + 1.0 && close.rect.right() <= logical_w + 1.0,
+                "ReportModal Close button clipped off-screen at {vp_name}: {:?}",
+                close.rect
+            );
+        }
+    }
+}

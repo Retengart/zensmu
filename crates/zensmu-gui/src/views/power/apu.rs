@@ -78,11 +78,15 @@ pub(super) fn render_apu_dptc_card(
 
         ui.add_space(10.0);
 
-        egui::Grid::new("apu_dptc_controls_grid")
-            .num_columns(4)
-            .striped(true)
-            .spacing([14.0, 10.0])
+        egui::ScrollArea::horizontal()
+            .id_salt("apu_dptc_controls_scroll")
+            .auto_shrink([false, true])
             .show(ui, |ui| {
+                egui::Grid::new("apu_dptc_controls_grid")
+                    .num_columns(4)
+                    .striped(true)
+                    .spacing([14.0, 10.0])
+                    .show(ui, |ui| {
                 grid_header_row(
                     ui,
                     &["Parameter", "Target Value", "Current Live", "Fused / Guard"],
@@ -414,6 +418,7 @@ pub(super) fn render_apu_dptc_card(
                     ui.label(RichText::new(note).small().color(TEXT_MUTED));
                     ui.end_row();
                 }
+                    });
             });
 
         ui.add_space(10.0);

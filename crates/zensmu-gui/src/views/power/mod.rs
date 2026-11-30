@@ -100,11 +100,15 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
 
         ui.add_space(8.0);
 
-        egui::Grid::new("pbo_controls_grid")
-            .num_columns(4)
-            .striped(true)
-            .spacing([14.0, 10.0])
+        egui::ScrollArea::horizontal()
+            .id_salt("pbo_controls_scroll")
+            .auto_shrink([false, true])
             .show(ui, |ui| {
+                egui::Grid::new("pbo_controls_grid")
+                    .num_columns(4)
+                    .striped(true)
+                    .spacing([14.0, 10.0])
+                    .show(ui, |ui| {
                 grid_header_row(
                     ui,
                     &[
@@ -306,6 +310,7 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         board_cap: None,
                     },
                 );
+                    });
             });
 
         ui.add_space(10.0);

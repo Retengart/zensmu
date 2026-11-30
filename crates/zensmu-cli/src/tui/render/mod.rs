@@ -96,24 +96,29 @@ pub(super) fn draw_header_top_row(frame: &mut Frame, area: Rect, app: &App, hw: 
         ),
     ];
 
+    let narrow = area.width < 84;
     let mut right_spans = vec![
         Span::styled("SMU ", Style::default().fg(palette::MUTED)),
         Span::styled(
             hw.driver.smu_version.as_str(),
             Style::default().fg(palette::TEAL),
         ),
-        Span::styled(" · drv ", Style::default().fg(palette::MUTED)),
-        Span::styled(
+    ];
+    if !narrow {
+        right_spans.push(Span::styled(" · drv ", Style::default().fg(palette::MUTED)));
+        right_spans.push(Span::styled(
             hw.driver.drv_version.as_str(),
             Style::default().fg(palette::FG),
-        ),
+        ));
+    }
+    right_spans.extend([
         Span::styled(" · ", Style::default().fg(palette::DIM)),
         Span::styled(
             format!("{}ms", app.interval_ms),
             Style::default().fg(palette::CYAN),
         ),
         Span::raw(" "),
-    ];
+    ]);
 
     if let Some(ref rec) = app.recorder {
         let elapsed_secs = app
@@ -182,32 +187,44 @@ pub(super) fn draw_header_tabs_row(frame: &mut Frame, area: Rect, app: &App) {
         }
     };
 
-    let compact = area.width < 100;
+    let ultra_compact = area.width < 76;
+    let compact = area.width < 106;
+    let sep = if area.width < 84 { "" } else { " " };
     let staged_n = app.staged_count();
     let mut tabs_spans = vec![
         tab_span(
-            if compact { "[1:Over]" } else { "[1:Overview]" },
+            if ultra_compact {
+                "[1:Ovr]"
+            } else if compact {
+                "[1:Over]"
+            } else {
+                "[1:Overview]"
+            },
             app.active_tab == ViewTab::Overview,
         ),
-        Span::raw(" "),
+        Span::raw(sep),
         tab_span(
-            if compact {
+            if ultra_compact {
+                "[2:Clk]"
+            } else if compact {
                 "[2:Clocks]"
             } else {
                 "[2:Clocks & Volts]"
             },
             app.active_tab == ViewTab::ClocksVolts,
         ),
-        Span::raw(" "),
+        Span::raw(sep),
         tab_span(
-            if compact {
+            if ultra_compact {
+                "[3:CO]"
+            } else if compact {
                 "[3:CO/Shp]"
             } else {
                 "[3:CO & Shaper]"
             },
             app.active_tab == ViewTab::CoShaper,
         ),
-        Span::raw(" "),
+        Span::raw(sep),
         tab_span("[4:Tune]", app.active_tab == ViewTab::Tune),
     ];
 
@@ -215,9 +232,11 @@ pub(super) fn draw_header_tabs_row(frame: &mut Frame, area: Rect, app: &App) {
         tabs_spans.push(badge_span(format!(" *{staged_n} "), palette::ORANGE));
     }
 
-    tabs_spans.push(Span::raw(" "));
+    tabs_spans.push(Span::raw(sep));
     tabs_spans.push(tab_span(
-        if compact {
+        if ultra_compact {
+            "[5:Tst]"
+        } else if compact {
             "[5:Test]"
         } else {
             "[5:Test & Sweep]"
@@ -228,8 +247,11 @@ pub(super) fn draw_header_tabs_row(frame: &mut Frame, area: Rect, app: &App) {
         tabs_spans.push(badge_span(" RUN ", palette::CYAN));
     }
 
-    tabs_spans.push(Span::raw(" "));
-    tabs_spans.push(tab_span("[?:Help]", app.show_help));
+    tabs_spans.push(Span::raw(sep));
+    tabs_spans.push(tab_span(
+        if area.width < 84 { "[?]" } else { "[?:Help]" },
+        app.show_help,
+    ));
 
     let row2_right = if let Some(ref err) = app.telemetry_error {
         Line::from(vec![Span::styled(
@@ -238,7 +260,9 @@ pub(super) fn draw_header_tabs_row(frame: &mut Frame, area: Rect, app: &App) {
         )])
     } else if app.mailbox_note.is_some() {
         Line::from(vec![Span::styled(
-            if compact {
+            if area.width < 88 {
+                "sudo:SMU"
+            } else if compact {
                 "sudo for SMU"
             } else {
                 "PM telemetry live · sudo for mailbox"
@@ -247,30 +271,46 @@ pub(super) fn draw_header_tabs_row(frame: &mut Frame, area: Rect, app: &App) {
         )])
     } else {
         Line::from(vec![
-            Span::styled("samples ", Style::default().fg(palette::MUTED)),
             Span::styled(
-                format!("#{}", app.sample_count),
+                if area.width < 88 { "#" } else { "samples #" },
+                Style::default().fg(palette::MUTED),
+            ),
+            Span::styled(
+                format!("{}", app.sample_count),
                 Style::default().fg(palette::CYAN),
             ),
         ])
     };
 
-    let row2_right_w = if compact { 16 } else { 36 };
+    let row2_right_w = if area.width < 68 {
+        0
+    } else if area.width < 88 {
+        9
+    } else if compact {
+        16
+    } else {
+        36
+    };
     let row2_split = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(46), Constraint::Length(row2_right_w)])
+        .constraints([
+            Constraint::Min(area.width.saturating_sub(row2_right_w)),
+            Constraint::Length(row2_right_w),
+        ])
         .split(area);
 
     frame.render_widget(
         Paragraph::new(Line::from(tabs_spans)).style(Style::default().bg(palette::BAR_BG)),
         row2_split[0],
     );
-    frame.render_widget(
-        Paragraph::new(row2_right)
-            .alignment(Alignment::Right)
-            .style(Style::default().bg(palette::BAR_BG)),
-        row2_split[1],
-    );
+    if row2_right_w > 0 {
+        frame.render_widget(
+            Paragraph::new(row2_right)
+                .alignment(Alignment::Right)
+                .style(Style::default().bg(palette::BAR_BG)),
+            row2_split[1],
+        );
+    }
 }
 
 pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
@@ -286,6 +326,7 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         ]
     };
 
+    let compact_footer = area.width < 96;
     let mut left = vec![Span::raw(" ")];
     if app.confirm_modal.is_some() {
         left.extend(keycap("y/Enter", "Confirm & Apply"));
@@ -298,8 +339,22 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         left.extend(keycap("u", "Undo"));
         left.extend(keycap("x", "Ext"));
         left.extend(keycap("R/B/Z", "Reset"));
-        left.extend(keycap("P", "Persist+Enable"));
-        left.extend(keycap("E", "Toggle Service"));
+        left.extend(keycap(
+            "P",
+            if compact_footer {
+                "Persist"
+            } else {
+                "Persist+Enable"
+            },
+        ));
+        left.extend(keycap(
+            "E",
+            if compact_footer {
+                "Svc"
+            } else {
+                "Toggle Service"
+            },
+        ));
         left.extend(keycap("w", "Rec"));
     } else if app.active_tab == ViewTab::TestSweep {
         if app.bench.running {
@@ -312,10 +367,20 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             left.extend(keycap("g/Ent", "Run"));
             left.extend(keycap("c", "Work"));
             left.extend(keycap("d", "Dur"));
-            left.extend(keycap("n", "Pass/Cool"));
-            left.extend(keycap("v", "Preset/StopErr"));
+            left.extend(keycap(
+                "n",
+                if compact_footer { "Pass" } else { "Pass/Cool" },
+            ));
+            left.extend(keycap(
+                "v",
+                if compact_footer {
+                    "Preset"
+                } else {
+                    "Preset/StopErr"
+                },
+            ));
             left.extend(keycap("k", "Keep"));
-            left.extend(keycap("e", "Export MD"));
+            left.extend(keycap("e", if compact_footer { "MD" } else { "Export MD" }));
         }
     } else {
         left.extend(keycap("q", "Quit"));

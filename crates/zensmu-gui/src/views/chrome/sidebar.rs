@@ -6,6 +6,7 @@ use crate::views::widgets::{card_frame, panel_frame};
 use eframe::egui::{self, Color32, FontId, RichText, Stroke, Ui};
 
 const SIDEBAR_MIN_WIDTH: f32 = 216.0;
+const SIDEBAR_COMPACT_MIN_WIDTH: f32 = 176.0;
 const SIDEBAR_DEFAULT_WIDTH: f32 = 272.0;
 const SIDEBAR_MAX_WIDTH: f32 = 340.0;
 const SIDEBAR_MAX_VIEWPORT_FRACTION: f32 = 0.28;
@@ -15,8 +16,17 @@ const SYSTEM_KV_MIN_GAP: f32 = 8.0;
 /// Compute the responsive `(default_width, min_width, max_width)` bounds for the left sidebar
 /// given the current logical viewport width.
 pub(crate) fn sidebar_width_bounds(viewport_width: f32) -> (f32, f32, f32) {
-    let min_w = SIDEBAR_MIN_WIDTH;
-    let max_w = (viewport_width * SIDEBAR_MAX_VIEWPORT_FRACTION).clamp(min_w, SIDEBAR_MAX_WIDTH);
+    let min_w = if viewport_width < 820.0 {
+        SIDEBAR_COMPACT_MIN_WIDTH
+    } else {
+        SIDEBAR_MIN_WIDTH
+    };
+    let max_frac = if viewport_width < 820.0 {
+        0.31
+    } else {
+        SIDEBAR_MAX_VIEWPORT_FRACTION
+    };
+    let max_w = (viewport_width * max_frac).clamp(min_w, SIDEBAR_MAX_WIDTH);
     let default_w = (viewport_width * 0.19).clamp(SIDEBAR_DEFAULT_WIDTH.min(max_w), max_w);
     (default_w, min_w, max_w)
 }

@@ -202,14 +202,21 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
                 });
                 ui.add_space(8.0);
 
-                egui::Grid::new("dashboard_apu_dptc_grid")
-                    .num_columns(3)
-                    .striped(true)
-                    .spacing([14.0, 8.0])
+                egui::ScrollArea::horizontal()
+                    .id_salt("dashboard_apu_dptc_scroll")
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        for m in present_apu {
-                            render_apu_limit_row(ui, m.label, m.value, m.limit, m.unit, m.accent);
-                        }
+                        egui::Grid::new("dashboard_apu_dptc_grid")
+                            .num_columns(3)
+                            .striped(true)
+                            .spacing([14.0, 8.0])
+                            .show(ui, |ui| {
+                                for m in present_apu {
+                                    render_apu_limit_row(
+                                        ui, m.label, m.value, m.limit, m.unit, m.accent,
+                                    );
+                                }
+                            });
                     });
             });
         }
@@ -313,34 +320,39 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
                 },
             );
             ui.add_space(8.0);
-            let col_w = (ui.available_width() * 0.46).clamp(80.0, 210.0);
-            egui::Grid::new("clocks_grid")
-                .num_columns(2)
-                .striped(true)
-                .min_col_width(col_w)
-                .spacing([14.0, 6.0])
+            let col_w = (ui.available_width() * 0.44).clamp(72.0, 210.0);
+            egui::ScrollArea::horizontal()
+                .id_salt("clocks_grid_scroll")
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    metric_row(
-                        ui,
-                        "FCLK (Infinity Fabric)",
-                        snap.and_then(|s| s.fclk_mhz),
-                        "MHz",
-                        0,
-                    );
-                    metric_row(
-                        ui,
-                        "UCLK (Memory Controller)",
-                        snap.and_then(|s| s.uclk_mhz),
-                        "MHz",
-                        0,
-                    );
-                    metric_row(
-                        ui,
-                        "MCLK (Memory Clock)",
-                        snap.and_then(|s| s.mclk_mhz),
-                        "MHz",
-                        0,
-                    );
+                    egui::Grid::new("clocks_grid")
+                        .num_columns(2)
+                        .striped(true)
+                        .min_col_width(col_w)
+                        .spacing([14.0, 6.0])
+                        .show(ui, |ui| {
+                            metric_row(
+                                ui,
+                                "FCLK (Infinity Fabric)",
+                                snap.and_then(|s| s.fclk_mhz),
+                                "MHz",
+                                0,
+                            );
+                            metric_row(
+                                ui,
+                                "UCLK (Memory Controller)",
+                                snap.and_then(|s| s.uclk_mhz),
+                                "MHz",
+                                0,
+                            );
+                            metric_row(
+                                ui,
+                                "MCLK (Memory Clock)",
+                                snap.and_then(|s| s.mclk_mhz),
+                                "MHz",
+                                0,
+                            );
+                        });
                 });
             inner_h = (ui.cursor().top() - top_y).max(0.0);
             if let Some(target_h) = min_inner_h {
@@ -360,18 +372,35 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
             let top_y = ui.cursor().top();
             ui.label(RichText::new("Voltage Rails (Read-Only)").strong());
             ui.add_space(8.0);
-            let col_w = (ui.available_width() * 0.46).clamp(80.0, 210.0);
-            egui::Grid::new("voltages_grid")
-                .num_columns(2)
-                .striped(true)
-                .min_col_width(col_w)
-                .spacing([14.0, 6.0])
+            let col_w = (ui.available_width() * 0.44).clamp(72.0, 210.0);
+            egui::ScrollArea::horizontal()
+                .id_salt("voltages_grid_scroll")
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    metric_row(ui, "VDDCR_SOC", snap.and_then(|s| s.vddcr_soc_v), "V", 3);
-                    metric_row(ui, "VDDCR_MISC", snap.and_then(|s| s.vddcr_misc_v), "V", 3);
-                    metric_row(ui, "CLDO_VDDP", snap.and_then(|s| s.cldo_vddp_v), "V", 3);
-                    metric_row(ui, "VDDG IOD", snap.and_then(|s| s.cldo_vddg_iod_v), "V", 3);
-                    metric_row(ui, "VDDG CCD", snap.and_then(|s| s.cldo_vddg_ccd_v), "V", 3);
+                    egui::Grid::new("voltages_grid")
+                        .num_columns(2)
+                        .striped(true)
+                        .min_col_width(col_w)
+                        .spacing([14.0, 6.0])
+                        .show(ui, |ui| {
+                            metric_row(ui, "VDDCR_SOC", snap.and_then(|s| s.vddcr_soc_v), "V", 3);
+                            metric_row(ui, "VDDCR_MISC", snap.and_then(|s| s.vddcr_misc_v), "V", 3);
+                            metric_row(ui, "CLDO_VDDP", snap.and_then(|s| s.cldo_vddp_v), "V", 3);
+                            metric_row(
+                                ui,
+                                "VDDG IOD",
+                                snap.and_then(|s| s.cldo_vddg_iod_v),
+                                "V",
+                                3,
+                            );
+                            metric_row(
+                                ui,
+                                "VDDG CCD",
+                                snap.and_then(|s| s.cldo_vddg_ccd_v),
+                                "V",
+                                3,
+                            );
+                        });
                 });
             inner_h = (ui.cursor().top() - top_y).max(0.0);
             if let Some(target_h) = min_inner_h {

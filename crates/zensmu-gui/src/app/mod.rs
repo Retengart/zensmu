@@ -210,7 +210,7 @@ impl ZensmuApp {
     /// Record a user-chosen sidebar width and persist preferences.
     pub fn set_sidebar_width(&mut self, width: f32) {
         if width.is_finite() {
-            self.sidebar_width = Some(width.clamp(210.0, 340.0));
+            self.sidebar_width = Some(width.clamp(176.0, 340.0));
             self.save_prefs();
         }
     }

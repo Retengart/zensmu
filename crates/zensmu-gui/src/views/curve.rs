@@ -234,55 +234,68 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
                 );
                 ui.add_space(4.0);
 
-                egui::Grid::new(format!("co_ccd_{ccd}_grid"))
-                    .num_columns(4)
-                    .striped(true)
-                    .spacing([12.0, 6.0])
+                egui::ScrollArea::horizontal()
+                    .id_salt(format!("co_ccd_{ccd}_scroll"))
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Physical Core").small().color(TEXT_MUTED));
-                        ui.label(RichText::new("Linux CPUs").small().color(TEXT_MUTED));
-                        ui.label(RichText::new("Current").small().color(TEXT_MUTED));
-                        ui.label(RichText::new("Target Margin").small().color(TEXT_MUTED));
-                        ui.end_row();
+                        egui::Grid::new(format!("co_ccd_{ccd}_grid"))
+                            .num_columns(4)
+                            .striped(true)
+                            .spacing([12.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("Physical Core").small().color(TEXT_MUTED));
+                                ui.label(RichText::new("Linux CPUs").small().color(TEXT_MUTED));
+                                ui.label(RichText::new("Current").small().color(TEXT_MUTED));
+                                ui.label(RichText::new("Target Margin").small().color(TEXT_MUTED));
+                                ui.end_row();
 
-                        for core in cores {
-                            let idx = core.index as usize;
-                            let cpus = core
-                                .linux_cpus
-                                .iter()
-                                .map(|c| format!("CPU {c}"))
-                                .collect::<Vec<_>>()
-                                .join(", ");
+                                for core in cores {
+                                    let idx = core.index as usize;
+                                    let cpus = core
+                                        .linux_cpus
+                                        .iter()
+                                        .map(|c| format!("CPU {c}"))
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
 
-                            let current_str = app
-                                .co_snapshot
-                                .as_ref()
-                                .and_then(|s| s.cores.iter().find(|c| c.core_index == core.index))
-                                .map(|c| format!("{:+}", c.margin))
-                                .unwrap_or_else(|| "—".into());
+                                    let current_str = app
+                                        .co_snapshot
+                                        .as_ref()
+                                        .and_then(|s| {
+                                            s.cores.iter().find(|c| c.core_index == core.index)
+                                        })
+                                        .map(|c| format!("{:+}", c.margin))
+                                        .unwrap_or_else(|| "—".into());
 
-                            ui.label(
-                                RichText::new(format!(
-                                    "Core {} (local {})",
-                                    core.index, core.core_in_ccd
-                                ))
-                                .monospace(),
-                            );
-                            ui.label(RichText::new(cpus).small().color(TEXT_MUTED));
-                            ui.label(RichText::new(current_str).monospace().color(ACCENT_EMERALD));
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Core {} (local {})",
+                                            core.index, core.core_in_ccd
+                                        ))
+                                        .monospace(),
+                                    );
+                                    ui.label(RichText::new(cpus).small().color(TEXT_MUTED));
+                                    ui.label(
+                                        RichText::new(current_str)
+                                            .monospace()
+                                            .color(ACCENT_EMERALD),
+                                    );
 
-                            if let Some(val) = app.co_editor.per_core.get_mut(idx) {
-                                ui.horizontal(|ui| {
-                                    ui.add(egui::Slider::new(val, bounds.min..=bounds.max));
-                                    if *val < bounds.soft_min {
-                                        ui.label(
-                                            RichText::new("extreme").small().color(ACCENT_AMBER),
-                                        );
+                                    if let Some(val) = app.co_editor.per_core.get_mut(idx) {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::Slider::new(val, bounds.min..=bounds.max));
+                                            if *val < bounds.soft_min {
+                                                ui.label(
+                                                    RichText::new("extreme")
+                                                        .small()
+                                                        .color(ACCENT_AMBER),
+                                                );
+                                            }
+                                        });
                                     }
-                                });
-                            }
-                            ui.end_row();
-                        }
+                                    ui.end_row();
+                                }
+                            });
                     });
                 ui.add_space(8.0);
             }
