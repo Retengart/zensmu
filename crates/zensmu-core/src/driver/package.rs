@@ -118,28 +118,26 @@ pub(super) fn install_via_release_package(
             )));
         }
 
-        if let Some(sums_url) = sums_url {
-            let sums_out = run_cmd("curl", &["-fsSL", &sums_url], &[])?;
-            if !sums_out.status.success() {
-                return Err(Error::InvalidInput(format!(
-                    "failed to download checksums {sums_url}: {}",
-                    String::from_utf8_lossy(&sums_out.stderr).trim()
-                )));
-            }
-            let sums_txt = String::from_utf8_lossy(&sums_out.stdout);
-            let expected = parse_sha256_for_filename(&sums_txt, filename).ok_or_else(|| {
-                Error::InvalidInput(format!(
-                    "checksum file {RYZEN_SMU_CHECKSUMS_ASSET} does not contain an entry for {filename}"
-                ))
-            })?;
-            let actual = compute_sha256_via_tool(&pkg_path)?;
-            if actual != expected {
-                return Err(Error::InvalidInput(format!(
-                    "SHA256 mismatch for {filename}: expected {expected}, got {actual}"
-                )));
-            }
-            notes.push(format!("Verified SHA256 ({expected})"));
+        let sums_out = run_cmd("curl", &["-fsSL", &sums_url], &[])?;
+        if !sums_out.status.success() {
+            return Err(Error::InvalidInput(format!(
+                "failed to download checksums {sums_url}: {}",
+                String::from_utf8_lossy(&sums_out.stderr).trim()
+            )));
         }
+        let sums_txt = String::from_utf8_lossy(&sums_out.stdout);
+        let expected = parse_sha256_for_filename(&sums_txt, filename).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "checksum file {RYZEN_SMU_CHECKSUMS_ASSET} does not contain an entry for {filename}"
+            ))
+        })?;
+        let actual = compute_sha256_via_tool(&pkg_path)?;
+        if actual != expected {
+            return Err(Error::InvalidInput(format!(
+                "SHA256 mismatch for {filename}: expected {expected}, got {actual}"
+            )));
+        }
+        notes.push(format!("Verified SHA256 ({expected})"));
 
         match before.distro_family {
             DistroFamily::Debian => {
@@ -229,8 +227,8 @@ pub(super) fn install_via_release_package(
     })
 }
 
-/// Extract `(package_download_url, optional_checksums_url)` from GitHub Release JSON.
-pub fn select_release_assets(release_json: &str, ext: &str) -> Result<(String, Option<String>)> {
+/// Extract the package and required SHA-256 manifest URLs from GitHub Release JSON.
+pub fn select_release_assets(release_json: &str, ext: &str) -> Result<(String, String)> {
     let parsed: serde_json::Value = serde_json::from_str(release_json)
         .map_err(|e| Error::Serde(format!("invalid GitHub release JSON: {e}")))?;
 
@@ -264,6 +262,11 @@ pub fn select_release_assets(release_json: &str, ext: &str) -> Result<(String, O
         ))
     })?;
 
+    let sums_url = sums_url.ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "GitHub release is missing {RYZEN_SMU_CHECKSUMS_ASSET}; the package cannot be verified"
+        ))
+    })?;
     Ok((pkg_url, sums_url))
 }
 

@@ -1,7 +1,7 @@
 //! Profile save, load, validate, diff, list, and guard-clear handlers.
 
 use super::mutation::{
-    capture_and_store_snapshots, confirm_before_write, emit_mutation,
+    confirm_before_write, emit_mutation, prepare_confirmation, snapshot_for_mutation,
     wait_for_confirmation_or_rollback,
 };
 use super::{guard_path, parse_confirm_secs, probe_hw, state_dir, CliOutcome};
@@ -153,6 +153,7 @@ pub(super) fn cmd_profile(
             if !confirm_before_write(cli, &planned, &format!("profile apply {}", path.display()))? {
                 return Ok(CliOutcome::ExitWithCode(1));
             }
+            let prepared = prepare_confirmation(transport, &hw, &planned, confirm_secs)?;
 
             // If --boot-guard is enabled, arm persistent sentinel BEFORE any SMU writes.
             // If already tripped from a previous crash, exits non-zero cleanly without touching SMU.
@@ -164,22 +165,24 @@ pub(super) fn cmd_profile(
             };
 
             let store = SnapshotStore::new(state_dir(cli));
-            let pre_snap = capture_and_store_snapshots(cli, transport, &hw, &store)?;
+            let (pre_snap, confirmation) =
+                snapshot_for_mutation(cli, transport, &hw, &store, prepared)?;
 
             let ops = session::apply_profile(transport, &hw, &profile, cli.allow_extreme, false)
-                .map_err(|error| match &pre_snap {
-                    Some(before) => {
-                        LimitScope::profile(&profile).recover(transport, &hw, before, error)
+                .map_err(|error| {
+                    if let Some((_, rollback)) = &confirmation {
+                        rollback.recover_after_error(transport, &hw, error)
+                    } else {
+                        LimitScope::profile(&profile).recover(transport, &hw, &pre_snap, error)
                     }
-                    None => error,
                 })?;
 
-            if let Some(secs) = confirm_secs {
+            if let Some((secs, rollback)) = confirmation {
                 let outcome = wait_for_confirmation_or_rollback(
                     cli,
                     transport,
                     &hw,
-                    pre_snap.as_ref(),
+                    &rollback,
                     secs,
                     &format!("profile apply {}", path.display()),
                     ops,

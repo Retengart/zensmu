@@ -12,6 +12,9 @@ pub struct CpuTopology {
     pub physical_cores: usize,
     pub logical_cpus: usize,
     pub cores: Vec<CoreInfo>,
+    /// False when any CPU topology was omitted or a synthetic fallback was needed.
+    #[serde(default, skip_serializing)]
+    pub complete: bool,
 }
 
 impl CpuTopology {
@@ -33,7 +36,12 @@ impl CpuTopology {
         let mut raw: Vec<(u32, u32, u32)> = Vec::new(); // (ccd_idx, core_id, cpu_num)
 
         let mut cpu_dirs: Vec<(u32, std::path::PathBuf)> = Vec::new();
-        for entry in entries.flatten() {
+        let mut complete = true;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                complete = false;
+                continue;
+            };
             let name = entry.file_name();
             let s = name.to_string_lossy();
             if let Some(rest) = s.strip_prefix("cpu") {
@@ -47,10 +55,16 @@ impl CpuTopology {
         for (cpu_num, path) in &cpu_dirs {
             let topo = path.join("topology");
             let core_id_path = topo.join("core_id");
-            if !core_id_path.exists() {
-                continue;
-            }
-            let core_id = read_u32(&core_id_path).unwrap_or(*cpu_num);
+            let core_id = match read_u32(&core_id_path) {
+                Some(id) => id,
+                None => {
+                    complete = false;
+                    if !core_id_path.exists() {
+                        continue;
+                    }
+                    *cpu_num
+                }
+            };
 
             // Determine CCD index via L3 cache shared_cpu_list when present (Zen 3/4/5 = 1 L3 per CCD)
             let l3_list = fs::read_to_string(path.join("cache/index3/shared_cpu_list"))
@@ -65,8 +79,11 @@ impl CpuTopology {
                     l3_groups.push(l3);
                     (l3_groups.len() - 1) as u32
                 }
+            } else if let Some(die) = read_u32(&topo.join("die_id")) {
+                die
             } else {
-                read_u32(&topo.join("die_id")).unwrap_or(0)
+                complete = false;
+                0
             };
 
             raw.push((ccd_idx, core_id, *cpu_num));
@@ -110,6 +127,7 @@ impl CpuTopology {
             physical_cores: cores.len(),
             logical_cpus,
             cores,
+            complete,
         })
     }
 
@@ -139,11 +157,15 @@ impl CpuTopology {
             physical_cores: cores.len(),
             logical_cpus: cores.len() * threads_per_core as usize,
             cores,
+            complete: true,
         }
     }
 
     pub fn fallback(physical_cores: u32) -> Self {
-        Self::synthetic(1, physical_cores.max(1), 1)
+        Self {
+            complete: false,
+            ..Self::synthetic(1, physical_cores.max(1), 1)
+        }
     }
 
     pub fn core(&self, index: u32) -> Option<&CoreInfo> {

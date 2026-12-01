@@ -798,6 +798,7 @@ fn narrow_tiled_viewports_and_modals_stay_responsive_and_unclipped() {
                         current: Some("0".into()),
                         target: format!("{}", -i * 5),
                         readback_unavailable: false,
+                        rollback_target: None,
                     })
                     .collect(),
                 live_action: CliAction::CoSetAll {

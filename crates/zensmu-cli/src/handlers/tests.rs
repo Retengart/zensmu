@@ -15,6 +15,116 @@ use zensmu_core::transport::{DriverSysfsInfo, MailboxResponse, SmuTransport};
 use zensmu_core::types::{Mailbox, SmuArgs};
 
 #[test]
+fn timed_confirmation_refuses_strix_co_without_a_rollback_baseline() {
+    struct StrixFixture(MockTransport);
+
+    impl SmuTransport for StrixFixture {
+        fn read_info(&self) -> Result<DriverSysfsInfo> {
+            let mut info = self.0.read_info()?;
+            info.codename_id = zensmu_core::types::Codename::StrixPoint as u32;
+            info.has_pm_table = false;
+            Ok(info)
+        }
+
+        fn read_pm_table(&self) -> Result<Vec<u8>> {
+            self.0.read_pm_table()
+        }
+
+        fn send_command(
+            &self,
+            mailbox: Mailbox,
+            opcode: u32,
+            args: SmuArgs,
+            rsp: Option<u32>,
+        ) -> Result<MailboxResponse> {
+            self.0.send_command(mailbox, opcode, args, rsp)
+        }
+
+        fn read_smn(&self, address: u32) -> Result<u32> {
+            self.0.read_smn(address)
+        }
+    }
+
+    let transport = StrixFixture(MockTransport::phoenix_apu());
+    let state = tempfile::tempdir().unwrap();
+    let run = |timed: bool| {
+        let mut args = vec![
+            "zensmu",
+            "--no-cpuid-check",
+            "--yes",
+            "--state-dir",
+            state.path().to_str().unwrap(),
+            "co",
+            "set",
+            "--all",
+            "-5",
+        ];
+        if timed {
+            args.extend(["--confirm-within", "1s"]);
+        }
+        let cli = Cli::try_parse_from(args).unwrap();
+        let Command::Co { action } = &cli.command else {
+            panic!("expected CO command")
+        };
+        super::tuning::cmd_co(&cli, &transport, action)
+    };
+    let Err(error) = run(true) else {
+        panic!("timed confirmation requires a rollback baseline")
+    };
+    assert!(error.to_string().contains("automatic rollback"), "{error}");
+    let is_co_write = |operation: &zensmu_core::transport::mock::RecordedCommand| {
+        operation.opcode == 0x4C || operation.opcode == 0x5D
+    };
+    assert!(!transport.0.history().iter().any(is_co_write));
+
+    assert!(matches!(run(false), Ok(super::CliOutcome::Success)));
+    assert!(transport.0.history().iter().any(is_co_write));
+}
+
+#[test]
+fn timed_confirmation_rolls_back_after_a_partial_curve_apply() {
+    let transport = MockTransport::phoenix_apu();
+    transport.set_reject_opcode(0x1F, SmuStatus::Failed);
+    let hw = detect_hardware(&transport, false).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cli = Cli::try_parse_from([
+        "zensmu",
+        "--no-cpuid-check",
+        "--yes",
+        "--state-dir",
+        state.path().to_str().unwrap(),
+        "--confirm-within",
+        "1s",
+        "co",
+        "set",
+        "--core",
+        "0=-5",
+        "--igpu=-3",
+    ])
+    .unwrap();
+    let Command::Co { action } = &cli.command else {
+        panic!("expected CO command")
+    };
+    let Err(error) = super::tuning::cmd_co(&cli, &transport, action) else {
+        panic!("iGPU write must fail")
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains("0x1F") && message.contains("restored previous settings"),
+        "{message}"
+    );
+    let changes: Vec<_> = transport
+        .history()
+        .into_iter()
+        .filter(|op| op.opcode == 0x53 && op.mailbox == Mailbox::Rsmu)
+        .map(|op| op.args[0] as u16 as i16)
+        .collect();
+    assert_eq!(changes, [-5, 0]);
+    let after = zensmu_core::ops::co::get_co(&transport, &hw).unwrap();
+    assert!(after.cores.iter().all(|core| core.margin == 0));
+}
+
+#[test]
 fn parse_core_selection_supports_lists_ranges_and_deduplication() {
     assert_eq!(
         parse_core_selection("0,1,4..7", 8).unwrap(),

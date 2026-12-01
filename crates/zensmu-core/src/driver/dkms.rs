@@ -1,4 +1,5 @@
 use super::cmd::{command_exists, ensure_command_available, make_temp_dir, require_root, run_cmd};
+use super::lifecycle::load_driver;
 use super::status::inspect_driver_status;
 use super::{
     append_secure_boot_hint_if_blocked, ensure_modules_load_step, DistroFamily, DriverActionOutput,
@@ -9,6 +10,8 @@ use super::{
 use crate::error::{Error, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Render the standard `dkms.conf` for `ryzen_smu` at a given DKMS version.
 pub fn render_dkms_conf(version: &str) -> String {
@@ -249,6 +252,13 @@ fn ensure_dkms_prerequisites(
 
 fn stage_dkms_tree(src_dir: &Path, version: &str) -> Result<PathBuf> {
     let dst_dir = Path::new("/usr/src").join(format!("ryzen_smu-{version}"));
+    let marker_path = dst_dir.join(ZENSMU_MANAGED_MARKER);
+    if dst_dir.exists() && !marker_path.is_file() {
+        return Err(Error::InvalidInput(format!(
+            "DKMS sources at {} are managed outside zensmu",
+            dst_dir.display(),
+        )));
+    }
     fs::create_dir_all(&dst_dir).map_err(|source| Error::Io {
         path: dst_dir.display().to_string(),
         source,
@@ -271,13 +281,185 @@ fn stage_dkms_tree(src_dir: &Path, version: &str) -> Result<PathBuf> {
         source,
     })?;
 
-    let marker_path = dst_dir.join(ZENSMU_MANAGED_MARKER);
     fs::write(&marker_path, format!("{version}\n")).map_err(|source| Error::Io {
         path: marker_path.display().to_string(),
         source,
     })?;
 
     Ok(dst_dir)
+}
+
+fn installed_entry(line: &str) -> Option<(&str, &str)> {
+    let (entry, state) = line.split_once(':')?;
+    if state.split_whitespace().next() != Some("installed") {
+        return None;
+    }
+    let mut fields = entry.split(',').map(str::trim);
+    let version = fields.next()?.strip_prefix("ryzen_smu/")?;
+    Some((version, fields.next()?))
+}
+
+pub(super) fn installed_version_for_kernel<'a>(status: &'a str, kernel: &str) -> Option<&'a str> {
+    status
+        .lines()
+        .filter_map(installed_entry)
+        .find_map(|(version, target)| (target == kernel).then_some(version))
+}
+
+pub(super) fn previous_for_replacement<'a>(
+    module_present: bool,
+    status: Option<&'a str>,
+    kernel: &str,
+) -> Result<Option<&'a str>> {
+    let previous = status.and_then(|status| installed_version_for_kernel(status, kernel));
+    if module_present && previous.is_none() {
+        return Err(Error::InvalidInput(format!(
+            "cannot safely replace the existing ryzen_smu module for {kernel}: no installed DKMS version available for rollback",
+        )));
+    }
+    Ok(previous)
+}
+
+fn checked_command<F>(run: &mut F, command: &str, args: &[&str]) -> Result<()>
+where
+    F: FnMut(&str, &[&str]) -> Result<Output>,
+{
+    let output = run(command, args)?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(Error::InvalidInput(format!(
+        "{command} {} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr).trim(),
+    )))
+}
+
+/// Build before replacing the installed module. DKMS keeps the previous build
+/// registered when a different version is installed for the same kernel.
+pub(super) fn replace_dkms_version<F, G>(
+    candidate: &str,
+    previous: Option<&str>,
+    kernel: &str,
+    was_loaded: bool,
+    mut run: F,
+    mut activate: G,
+) -> Result<()>
+where
+    F: FnMut(&str, &[&str]) -> Result<Output>,
+    G: FnMut() -> Result<()>,
+{
+    checked_command(
+        &mut run,
+        "dkms",
+        &["build", "-m", "ryzen_smu", "-v", candidate, "-k", kernel],
+    )?;
+
+    let mut attempted_load = false;
+    let result = (|| {
+        checked_command(
+            &mut run,
+            "dkms",
+            &[
+                "install",
+                "-m",
+                "ryzen_smu",
+                "-v",
+                candidate,
+                "-k",
+                kernel,
+                "--force",
+            ],
+        )?;
+        if was_loaded {
+            checked_command(&mut run, "modprobe", &["-r", "ryzen_smu"])?;
+        }
+        attempted_load = true;
+        activate()
+    })();
+
+    let (Err(error), Some(previous)) = (&result, previous) else {
+        return result;
+    };
+    let restored = (|| {
+        let status = run("dkms", &["status", "-m", "ryzen_smu", "-k", kernel]);
+        let still_installed = status.ok().filter(|o| o.status.success()).is_some_and(|o| {
+            installed_version_for_kernel(&String::from_utf8_lossy(&o.stdout), kernel)
+                == Some(previous)
+        });
+        let unload_candidate = if attempted_load {
+            // A failed probe may leave a module loaded without a usable sysfs interface.
+            checked_command(&mut run, "modprobe", &["-r", "ryzen_smu"])
+        } else {
+            Ok(())
+        };
+        if !still_installed {
+            checked_command(
+                &mut run,
+                "dkms",
+                &[
+                    "install",
+                    "-m",
+                    "ryzen_smu",
+                    "-v",
+                    previous,
+                    "-k",
+                    kernel,
+                    "--force",
+                ],
+            )?;
+        }
+        unload_candidate.map_err(|error| {
+            Error::InvalidInput(format!(
+                "previous module is installed on disk, but unloading the failed candidate could not be verified: {error}",
+            ))
+        })?;
+        if was_loaded && attempted_load {
+            activate()?;
+        }
+        Ok::<(), Error>(())
+    })();
+    Err(Error::InvalidInput(match restored {
+        Ok(()) => format!("{error}; preserved previous ryzen_smu/{previous} for {kernel}"),
+        Err(rollback) => {
+            format!("{error}; could not restore ryzen_smu/{previous} for {kernel}: {rollback}")
+        }
+    }))
+}
+
+/// Remove a newly added failed candidate only if it is unused by every kernel.
+pub(super) fn discard_unused_candidate<F>(
+    candidate: &str,
+    source_dir: &Path,
+    mut run: F,
+) -> Result<()>
+where
+    F: FnMut(&str, &[&str]) -> Result<Output>,
+{
+    let status = run("dkms", &["status", "-m", "ryzen_smu", "-v", candidate])?;
+    if !status.status.success() {
+        return Err(Error::InvalidInput(
+            "could not check candidate registration".into(),
+        ));
+    }
+    if String::from_utf8_lossy(&status.stdout)
+        .lines()
+        .filter_map(installed_entry)
+        .any(|(version, _)| version == candidate)
+    {
+        return Err(Error::InvalidInput(
+            "candidate is still installed on a kernel".into(),
+        ));
+    }
+    checked_command(
+        &mut run,
+        "dkms",
+        &["remove", "-m", "ryzen_smu", "-v", candidate, "--all"],
+    )?;
+    fs::remove_dir_all(source_dir).map_err(|source| Error::Io {
+        path: source_dir.display().to_string(),
+        source,
+    })
 }
 
 pub(super) fn install_via_dkms(
@@ -289,6 +471,11 @@ pub(super) fn install_via_dkms(
     let bundled_dir = Path::new(BUNDLED_DKMS_SRC_DIR);
     let use_bundled = !force_upstream && bundled_dir.join("dkms.conf").is_file();
     let method_label = if use_bundled { "dkms" } else { "source" };
+    let previous = previous_for_replacement(
+        before.loaded || before.module_installed,
+        before.dkms_status.as_deref(),
+        &before.kernel_release,
+    )?;
 
     let mut steps = Vec::new();
     let need_git = !use_bundled;
@@ -413,20 +600,19 @@ pub(super) fn install_via_dkms(
             (clone_dir, ver)
         };
 
-        // Remove any older zensmu-managed DKMS version (or current version on --force)
-        let usr_src = Path::new("/usr/src");
-        for (old_ver, old_dir) in find_managed_dkms_versions(usr_src) {
-            if opts.force || old_ver != smu_ver {
-                let _ = run_cmd(
-                    "dkms",
-                    &["remove", "-m", "ryzen_smu", "-v", &old_ver, "--all"],
-                    &[],
-                );
-                let _ = fs::remove_dir_all(&old_dir);
-            }
-        }
+        // DKMS build --force can unbuild an installed version before compiling.
+        // Use a separate registration for a rebuild so the active one survives.
+        let smu_ver = if opts.force || previous == Some(smu_ver.as_str()) {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            format!("{smu_ver}.rebuild.{stamp}.{}", std::process::id())
+        } else {
+            smu_ver
+        };
 
-        stage_dkms_tree(&src_dir, &smu_ver)?;
+        let candidate_sources = stage_dkms_tree(&src_dir, &smu_ver)?;
 
         let status_out = run_cmd("dkms", &["status", "-m", "ryzen_smu", "-v", &smu_ver], &[])?;
         let already_added = status_out.status.success()
@@ -441,38 +627,32 @@ pub(super) fn install_via_dkms(
             }
         }
 
-        let build_out = run_cmd("dkms", &["build", "-m", "ryzen_smu", "-v", &smu_ver], &[])?;
-        if !build_out.status.success() {
-            return Err(Error::InvalidInput(format!(
-                "dkms build failed for kernel {} (ensure matching kernel headers are installed): {}",
-                before.kernel_release,
-                String::from_utf8_lossy(&build_out.stderr).trim()
-            )));
+        if let Err(error) = replace_dkms_version(
+            &smu_ver,
+            previous,
+            &before.kernel_release,
+            before.loaded,
+            |command, args| run_cmd(command, args, &[]),
+            || load_driver(sysfs_path, false, false).map(|_| ()),
+        ) {
+            if !already_added {
+                if let Err(cleanup) =
+                    discard_unused_candidate(&smu_ver, &candidate_sources, |command, args| {
+                        run_cmd(command, args, &[])
+                    })
+                {
+                    return Err(Error::InvalidInput(format!(
+                        "{error}; failed candidate was retained: {cleanup}"
+                    )));
+                }
+            }
+            return Err(error);
         }
-
-        let inst_out = run_cmd(
-            "dkms",
-            &["install", "-m", "ryzen_smu", "-v", &smu_ver, "--force"],
-            &[],
-        )?;
-        if !inst_out.status.success() {
-            return Err(Error::InvalidInput(format!(
-                "dkms install failed: {}",
-                String::from_utf8_lossy(&inst_out.stderr).trim()
-            )));
+        if opts.configure_autoload {
+            crate::safety::persist::ensure_modules_load_conf(Path::new(
+                crate::safety::persist::DEFAULT_MODULES_LOAD_PATH,
+            ))?;
         }
-
-        if before.loaded {
-            let _ = run_cmd("modprobe", &["-r", "ryzen_smu"], &[]);
-        }
-
-        super::configure_autoload_and_modprobe(
-            sysfs_path,
-            opts,
-            before,
-            &format!("DKMS built & installed ryzen_smu/{smu_ver}"),
-            "check Secure Boot / dmesg",
-        )?;
         Ok(smu_ver)
     })();
 
