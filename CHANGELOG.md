@@ -2,6 +2,10 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.7.5] - 2026-12-01
+- Fixed Krackan / Gorgon Point PM table `0x00650008` header offsets (`+0x08` shift vs `0x00650005`, e.g. Ryzen AI 7 450GE #16): decoded VDD TDC at `0x038/0x03C`, SoC TDC at `0x040/0x044`, Tctl at `0x048/0x04C`, APU Skin at `0x050/0x054`, and `VDDCR_SOC` at `0x2D0`, and adjusted `0x00650005`/`0x00650007` minimum sizes to `0xB78`/`0xB80`.
+- Raised `zensmu report --raw-pm-table` non-zero float extraction cap from `160` to `1024` so full `0xD54+`-byte PM tables capture live clock and voltage sections (#16).
+
 ## [v0.7.4] - 2026-12-01
 - Added a one-time hardware-tuning risk disclaimer modal in `zensmu top` and `zensmu-gui` before the first live SMU write or boot-persistence action (persisted to `~/.config/zensmu/disclaimer.ack`), keeping read-only telemetry, dry-run previews, and rollback/reset recovery unblocked.
 - Appended the hardware-tuning risk disclaimer to `zensmu --help` and the generated man page.
