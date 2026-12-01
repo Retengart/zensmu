@@ -309,6 +309,7 @@ pub fn set_pbo(
             );
         }
 
+        let index = planned.len();
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -317,6 +318,7 @@ pub fn set_pbo(
             format!("Set PBO scalar to {scalar}x"),
             format!("{scalar}x"),
         );
+        planned[index].rollback_target = Some(crate::types::RollbackTarget::Limit("pbo.scalar"));
     }
 
     if let Some(fmax_mhz) = req.fmax_mhz {
@@ -345,6 +347,7 @@ pub fn set_pbo(
             }
         }
 
+        let index = planned.len();
         push_single_op(
             &mut planned,
             &mut exec_ops,
@@ -354,6 +357,7 @@ pub fn set_pbo(
             current_fmax.map(|c| format!("{c} MHz")),
             format!("{fmax_mhz} MHz"),
         );
+        planned[index].rollback_target = Some(crate::types::RollbackTarget::Limit("pbo.fmax_mhz"));
     }
 
     if dry_run || exec_ops.is_empty() {

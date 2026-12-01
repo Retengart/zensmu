@@ -1,5 +1,6 @@
 use crate::error::{Error, Result};
 use std::fs;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -51,10 +52,14 @@ pub(super) fn make_temp_dir(prefix: &str) -> Result<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("{prefix}-{pid}-{nanos}"));
-    fs::create_dir_all(&dir).map_err(|e| Error::Io {
-        path: dir.display().to_string(),
-        source: e,
-    })?;
+    let dir = PathBuf::from("/tmp").join(format!("{prefix}-{pid}-{nanos}"));
+    // A privileged package install must own the staging directory exclusively.
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| Error::Io {
+            path: dir.display().to_string(),
+            source: e,
+        })?;
     Ok(dir)
 }

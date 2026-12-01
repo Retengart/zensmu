@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use zensmu_core::error::{Error, Result};
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::safety::snapshot::{SmuStateSnapshot, SnapshotStore};
-use zensmu_core::session::{self, LimitScope};
+use zensmu_core::session::{self, ConfirmationRollback, LimitScope};
 use zensmu_core::transport::SmuTransport;
 use zensmu_core::types::PlannedOp;
 
@@ -97,23 +97,21 @@ where
     }
 
     let store = SnapshotStore::new(state_dir(cli));
-    let pre_snap = capture_and_store_snapshots(cli, transport, hw, &store)?;
+    let prepared = prepare_confirmation(transport, hw, &planned, confirm_secs)?;
+    let (pre_snap, confirmation) = snapshot_for_mutation(cli, transport, hw, &store, prepared)?;
 
-    let ops = run_ops(false).map_err(|error| match (&limit_scope, &pre_snap) {
-        (Some(scope), Some(before)) => scope.recover(transport, hw, before, error),
-        _ => error,
+    let ops = run_ops(false).map_err(|error| {
+        if let Some((_, rollback)) = &confirmation {
+            rollback.recover_after_error(transport, hw, error)
+        } else if let Some(scope) = &limit_scope {
+            scope.recover(transport, hw, &pre_snap, error)
+        } else {
+            error
+        }
     })?;
 
-    if let Some(secs) = confirm_secs {
-        return wait_for_confirmation_or_rollback(
-            cli,
-            transport,
-            hw,
-            pre_snap.as_ref(),
-            secs,
-            action,
-            ops,
-        );
+    if let Some((secs, rollback)) = confirmation {
+        return wait_for_confirmation_or_rollback(cli, transport, hw, &rollback, secs, action, ops);
     }
 
     let out = MutationOutput {
@@ -129,6 +127,48 @@ where
     Ok(CliOutcome::Success)
 }
 
+pub(super) struct PreparedConfirmation {
+    snapshot: SmuStateSnapshot,
+    rollback: ConfirmationRollback,
+    timeout_secs: u64,
+}
+
+pub(super) fn prepare_confirmation(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    planned: &[PlannedOp],
+    timeout_secs: Option<u64>,
+) -> Result<Option<PreparedConfirmation>> {
+    let Some(timeout_secs) = timeout_secs else {
+        return Ok(None);
+    };
+    let snapshot = session::capture_snapshot(transport, hw)?;
+    let rollback = ConfirmationRollback::plan(hw, &snapshot, planned)?;
+    Ok(Some(PreparedConfirmation {
+        snapshot,
+        rollback,
+        timeout_secs,
+    }))
+}
+
+pub(super) fn snapshot_for_mutation(
+    cli: &Cli,
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    store: &SnapshotStore,
+    prepared: Option<PreparedConfirmation>,
+) -> Result<(SmuStateSnapshot, Option<(u64, ConfirmationRollback)>)> {
+    let (snapshot, confirmation) = match prepared {
+        Some(prepared) => (
+            prepared.snapshot,
+            Some((prepared.timeout_secs, prepared.rollback)),
+        ),
+        None => (session::capture_snapshot(transport, hw)?, None),
+    };
+    store_snapshots(cli, &snapshot, store);
+    Ok((snapshot, confirmation))
+}
+
 pub(super) fn capture_and_store_snapshots(
     cli: &Cli,
     transport: &dyn SmuTransport,
@@ -136,17 +176,21 @@ pub(super) fn capture_and_store_snapshots(
     store: &SnapshotStore,
 ) -> Result<Option<SmuStateSnapshot>> {
     let snap = session::capture_snapshot(transport, hw)?;
-    if let Err(err) = store.ensure_boot_baseline(&snap) {
+    store_snapshots(cli, &snap, store);
+    Ok(Some(snap))
+}
+
+fn store_snapshots(cli: &Cli, snap: &SmuStateSnapshot, store: &SnapshotStore) {
+    if let Err(err) = store.ensure_boot_baseline(snap) {
         if cli.verbose > 0 && !cli.json {
             eprintln!("warning: could not persist boot-baseline snapshot: {err}");
         }
     }
-    if let Err(err) = store.save_last_state(&snap) {
+    if let Err(err) = store.save_last_state(snap) {
         if cli.verbose > 0 && !cli.json {
             eprintln!("warning: could not persist last-state snapshot: {err}");
         }
     }
-    Ok(Some(snap))
 }
 
 pub(super) fn prompt_yes_no(prompt: &str, abort_message: &str) -> Result<bool> {
@@ -207,7 +251,7 @@ pub(super) fn wait_for_confirmation_or_rollback(
     cli: &Cli,
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
-    pre_snap: Option<&SmuStateSnapshot>,
+    rollback: &ConfirmationRollback,
     timeout_secs: u64,
     action: &str,
     ops: Vec<PlannedOp>,
@@ -289,9 +333,7 @@ pub(super) fn wait_for_confirmation_or_rollback(
             Ok(CliOutcome::Success)
         }
         Some(reason) => {
-            if let Some(snap) = pre_snap {
-                session::apply_snapshot(transport, hw, snap, true, false)?;
-            }
+            rollback.restore(transport, hw)?;
             let out = MutationOutput {
                 action: action.to_string(),
                 dry_run: false,

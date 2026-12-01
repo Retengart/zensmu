@@ -1,8 +1,10 @@
 //! High-level transactional SMU session helpers shared by CLI, TUI, and GUI:
 //! snapshot capture, rollback/restore, and validated declarative profile application.
 
+mod confirmation;
 mod rollback;
 
+pub use confirmation::ConfirmationRollback;
 pub use rollback::LimitScope;
 
 use crate::config::profile::{ApuProfile, PboProfile, Profile};

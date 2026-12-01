@@ -1,6 +1,25 @@
 #!/bin/sh
 set -eu
 
+_zensmu_dkms_installed_version() (
+    status="$(dkms status -m ryzen_smu -k "$1" 2>/dev/null)" || exit 1
+    printf '%s\n' "$status" | awk -F '[, : ]+' '/^ryzen_smu\// && $4 == "installed" {sub(/^ryzen_smu\//, "", $1); print $1; exit}'
+)
+
+# Remove a failed registration we added, keeping versions used by other kernels.
+_zensmu_dkms_discard_candidate() (
+    [ "$1" = 1 ] || exit 0
+    candidate_status="$(dkms status -m ryzen_smu -v "$2" 2>/dev/null)" || exit 0
+    if printf '%s\n' "$candidate_status" | grep -Eq ': installed([[:space:]]|$)'; then
+        exit 0
+    fi
+    if dkms remove -m ryzen_smu -v "$2" --all; then
+        rm -rf "$3"
+    else
+        echo "zensmu: could not discard unused DKMS candidate $2." >&2
+    fi
+)
+
 # 1. Reload systemd units when systemd is active.
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl daemon-reload >/dev/null 2>&1 || true
@@ -39,19 +58,8 @@ if [ "${external_dkms}" = "1" ]; then
     exit 0
 fi
 
-# Clean up any older zensmu-managed DKMS versions on package upgrade.
-if command -v dkms >/dev/null 2>&1; then
-    for dir in /usr/src/ryzen_smu-*; do
-        [ -f "${dir}/.zensmu-managed" ] || continue
-        old_ver="${dir#/usr/src/ryzen_smu-}"
-        if [ "${old_ver}" != "${SMU_VER}" ]; then
-            dkms remove -m ryzen_smu -v "${old_ver}" --all >/dev/null 2>&1 || true
-            rm -rf "${dir}"
-        fi
-    done
-fi
-
 # If ryzen_smu is already provided directly by the running kernel (not via DKMS), just load it.
+mod_path=""
 if command -v modinfo >/dev/null 2>&1 && modinfo -n ryzen_smu >/dev/null 2>&1; then
     mod_path="$(modinfo -n ryzen_smu 2>/dev/null || true)"
     case "${mod_path}" in
@@ -71,14 +79,22 @@ if ! command -v dkms >/dev/null 2>&1; then
     exit 0
 fi
 
+kernel="$(uname -r)"
+previous="$(_zensmu_dkms_installed_version "$kernel")" || previous=""
+was_loaded=0
+[ ! -d /sys/kernel/ryzen_smu_drv ] || was_loaded=1
+if [ -z "$previous" ] && { [ "$was_loaded" = 1 ] || [ -n "$mod_path" ]; }; then
+    echo "zensmu: keeping the existing module for $kernel; no installed DKMS version available for rollback." >&2
+    exit 0
+fi
+
 if [ ! -f "${MODLOAD_CONF}" ]; then
     mkdir -p /etc/modules-load.d
     printf '# Managed by zensmu\nryzen_smu\n' > "${MODLOAD_CONF}"
 fi
 
 TARGET_DIR="/usr/src/ryzen_smu-${SMU_VER}"
-if [ -f "${TARGET_DIR}/.zensmu-managed" ] && \
-    dkms status -m ryzen_smu -v "${SMU_VER}" -k "$(uname -r)" 2>/dev/null | grep -q "installed"; then
+if [ -f "${TARGET_DIR}/.zensmu-managed" ] && [ "$previous" = "$SMU_VER" ]; then
     if [ ! -d /sys/kernel/ryzen_smu_drv ] && command -v modprobe >/dev/null 2>&1; then
         modprobe ryzen_smu >/dev/null 2>&1 || true
     fi
@@ -93,16 +109,48 @@ for f in drv.c smu.c smu.h Makefile LICENSE dkms.conf VERSION; do
 done
 printf '%s\n' "${SMU_VER}" > "${TARGET_DIR}/.zensmu-managed"
 
-dkms status -m ryzen_smu -v "${SMU_VER}" 2>/dev/null | grep -q "ryzen_smu" || \
-    dkms add -m ryzen_smu -v "${SMU_VER}" >/dev/null 2>&1 || true
+added=0
+if ! dkms status -m ryzen_smu -v "${SMU_VER}" 2>/dev/null | grep -q "ryzen_smu" &&
+    dkms add -m ryzen_smu -v "${SMU_VER}"; then
+    added=1
+fi
 
-if dkms build -m ryzen_smu -v "${SMU_VER}" && dkms install -m ryzen_smu -v "${SMU_VER}" --force; then
-    if command -v modprobe >/dev/null 2>&1; then
-        modprobe -r ryzen_smu >/dev/null 2>&1 || true
-        if ! modprobe ryzen_smu >/dev/null 2>&1; then
-            echo "zensmu: built & installed ryzen_smu/${SMU_VER} via DKMS, but 'modprobe ryzen_smu' did not load (check Secure Boot / MOK signing with 'zensmu driver status')." >&2
+if ! dkms build -m ryzen_smu -v "${SMU_VER}" -k "$kernel"; then
+    echo "zensmu: DKMS build failed for $kernel; previous builds were kept. Check matching kernel headers." >&2
+    _zensmu_dkms_discard_candidate "$added" "${SMU_VER}" "${TARGET_DIR}"
+    exit 0
+fi
+
+attempted_load=0
+if dkms install -m ryzen_smu -v "${SMU_VER}" -k "$kernel" --force; then
+    if [ "$was_loaded" = 0 ] || modprobe -r ryzen_smu; then
+        attempted_load=1
+        if modprobe ryzen_smu && [ -d /sys/kernel/ryzen_smu_drv ]; then
+            exit 0
         fi
     fi
-else
-    echo "zensmu: ryzen_smu/${SMU_VER} DKMS build could not complete (missing kernel headers for $(uname -r)?). Run 'sudo zensmu driver install' to install headers and finish building." >&2
 fi
+
+echo "zensmu: could not activate ryzen_smu/${SMU_VER} for $kernel." >&2
+if [ -z "$previous" ] || [ "$previous" = "${SMU_VER}" ]; then
+    _zensmu_dkms_discard_candidate "$added" "${SMU_VER}" "${TARGET_DIR}"
+    exit 0
+fi
+candidate_unloaded=1
+if [ "$attempted_load" = 1 ] && ! modprobe -r ryzen_smu >/dev/null 2>&1; then
+    candidate_unloaded=0
+fi
+current="$(_zensmu_dkms_installed_version "$kernel")" || current=""
+if [ "$current" != "$previous" ] &&
+    ! dkms install -m ryzen_smu -v "$previous" -k "$kernel" --force; then
+    echo "zensmu: could not restore previous DKMS version $previous." >&2
+elif [ "$candidate_unloaded" = 0 ]; then
+    echo "zensmu: previous version $previous is on disk, but the failed candidate could not be unloaded." >&2
+elif [ "$attempted_load" = 1 ] && [ "$was_loaded" = 1 ] &&
+    { ! modprobe ryzen_smu || [ ! -d /sys/kernel/ryzen_smu_drv ]; }; then
+    echo "zensmu: previous version $previous was reinstalled but could not be loaded." >&2
+else
+    echo "zensmu: preserved previous ryzen_smu/$previous for $kernel." >&2
+fi
+_zensmu_dkms_discard_candidate "$added" "${SMU_VER}" "${TARGET_DIR}"
+exit 0

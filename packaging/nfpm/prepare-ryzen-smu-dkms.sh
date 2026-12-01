@@ -50,8 +50,11 @@ if command -v dkms >/dev/null 2>&1; then
   if ! dkms status -m ryzen_smu -v "\${VER}" -k "\$(uname -r)" 2>/dev/null | grep -q "installed"; then
     dkms status -m ryzen_smu -v "\${VER}" 2>/dev/null | grep -q "ryzen_smu" || \
       dkms add -m ryzen_smu -v "\${VER}" || true
-    dkms build -m ryzen_smu -v "\${VER}" || true
-    dkms install -m ryzen_smu -v "\${VER}" --force || true
+    if ! dkms build -m ryzen_smu -v "\${VER}" ||
+       ! dkms install -m ryzen_smu -v "\${VER}" --force; then
+      echo "zensmu: could not install ryzen_smu/\${VER}; the running module was left alone." >&2
+      exit 0
+    fi
   fi
 fi
 if command -v modprobe >/dev/null 2>&1; then

@@ -51,7 +51,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub allow_extreme: bool,
 
-    /// Wait up to DURATION (e.g. 30s) for confirmation after applying writes; auto-rolls back on timeout, 'n', or Ctrl-C
+    /// Require restorable original values, apply writes, then confirm within DURATION (e.g. 30s); otherwise restore and verify the original values
     #[arg(long, global = true, value_name = "DURATION")]
     pub confirm_within: Option<String>,
 

@@ -16,6 +16,7 @@ fn parse_planned_ops_supports_array_single_wrapped_and_error() {
         current: Some("0".into()),
         target: "-20".into(),
         readback_unavailable: false,
+        rollback_target: None,
     };
 
     let arr_json = serde_json::to_string(&vec![op.clone()]).unwrap();

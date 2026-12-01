@@ -210,6 +210,16 @@ impl Mailbox {
 /// 6 x 32-bit SMU command arguments.
 pub type SmuArgs = [u32; 6];
 
+/// Snapshot data required to undo a planned write during timed confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RollbackTarget {
+    Limit(&'static str),
+    CoAll,
+    CoCore(u32),
+    CoIgpu,
+    ShaperTier(FreqTier),
+}
+
 /// A planned SMU write operation, used for `--dry-run` and audit logs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlannedOp {
@@ -222,6 +232,8 @@ pub struct PlannedOp {
     /// The SMU accepted the write, but the corresponding limit could not be read back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub readback_unavailable: bool,
+    #[serde(skip)]
+    pub rollback_target: Option<RollbackTarget>,
 }
 
 /// Curve Shaper frequency tier (Zen 5).

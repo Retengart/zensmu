@@ -57,6 +57,7 @@ pub(crate) fn push_single_op(
         current,
         target,
         readback_unavailable: false,
+        rollback_target: None,
     });
     exec_ops.push(ExecOp::Single(op, args));
 }
@@ -79,6 +80,7 @@ pub(crate) fn push_dual_op(
         current: None,
         target,
         readback_unavailable: false,
+        rollback_target: None,
     });
     exec_ops.push(ExecOp::Dual(op, args));
 }
@@ -108,9 +110,7 @@ where
     };
     let op = require_dual_op(op, capability, codename)?;
     validate(val)?;
-    if let Some((pm_ops, field)) = pm_op {
-        pm_ops.push((planned.len(), field));
-    }
+    let index = planned.len();
     push_dual_op(
         planned,
         exec_ops,
@@ -119,6 +119,10 @@ where
         format!("{description} to {val} {unit}"),
         format!("{val} {unit}"),
     );
+    if let Some((pm_ops, field)) = pm_op {
+        pm_ops.push((index, field));
+        planned[index].rollback_target = Some(crate::types::RollbackTarget::Limit(field));
+    }
     Ok(())
 }
 

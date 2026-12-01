@@ -469,6 +469,7 @@ pub fn plan_set_co_all(
         current: current_summary,
         target: validated.to_string(),
         readback_unavailable: false,
+        rollback_target: Some(crate::types::RollbackTarget::CoAll),
     })
 }
 
@@ -572,6 +573,25 @@ pub fn set_co_cores(
     allow_extreme: bool,
     dry_run: bool,
 ) -> Result<Vec<PlannedOp>> {
+    set_co_cores_inner(transport, hw, updates, allow_extreme, dry_run, false)
+}
+
+pub(crate) fn restore_co_cores(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    updates: &[(u32, i32)],
+) -> Result<()> {
+    set_co_cores_inner(transport, hw, updates, true, false, true).map(drop)
+}
+
+fn set_co_cores_inner(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    updates: &[(u32, i32)],
+    allow_extreme: bool,
+    dry_run: bool,
+    continue_on_error: bool,
+) -> Result<Vec<PlannedOp>> {
     let op = hw
         .capabilities
         .set_co_per_core
@@ -633,6 +653,7 @@ pub fn set_co_cores(
             current: None,
             target: validated.to_string(),
             readback_unavailable: false,
+            rollback_target: Some(crate::types::RollbackTarget::CoCore(core.index)),
         });
     }
 
@@ -641,10 +662,24 @@ pub fn set_co_cores(
     }
 
     let mut health = MailboxHealthCache::default();
+    let mut write_errors = Vec::new();
     for p in &planned {
-        health
-            .execute_dual(transport, hw, op, p.args)
-            .map_err(|err| map_oc_locked_err(transport, hw, "Curve Optimizer", err))?;
+        if let Err(error) = health.execute_dual(transport, hw, op, p.args) {
+            let error = map_oc_locked_err(transport, hw, "Curve Optimizer", error);
+            if !continue_on_error {
+                return Err(error);
+            }
+            write_errors.push(format!("{}: {error}", p.description));
+        }
+    }
+
+    // Timed rollback verifies the complete restored state after its writes.
+    if continue_on_error {
+        return if write_errors.is_empty() {
+            Ok(planned)
+        } else {
+            Err(Error::InvalidInput(write_errors.join("; ")))
+        };
     }
 
     if hw.capabilities.get_co_per_core.is_some() {
@@ -701,6 +736,7 @@ pub fn set_igpu_co(
         current: None,
         target: validated.to_string(),
         readback_unavailable: false,
+        rollback_target: Some(crate::types::RollbackTarget::CoIgpu),
     };
 
     if dry_run {

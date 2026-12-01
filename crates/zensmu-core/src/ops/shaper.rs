@@ -67,6 +67,7 @@ fn plan_tier_op(op: OpcodeSpec, tier: FreqTier, margins: ShaperTierMargins) -> P
         current: None,
         target: formatted,
         readback_unavailable: false,
+        rollback_target: Some(crate::types::RollbackTarget::ShaperTier(tier)),
     }
 }
 

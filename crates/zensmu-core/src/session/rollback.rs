@@ -264,7 +264,7 @@ impl LimitScope {
     }
 }
 
-fn settled_snapshot(
+pub(super) fn settled_snapshot(
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
 ) -> crate::Result<SmuStateSnapshot> {
