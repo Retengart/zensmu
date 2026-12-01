@@ -263,6 +263,25 @@ impl CliAction {
         }
     }
 
+    /// Returns `true` for live tuning/persistence actions that require a one-time risk disclaimer.
+    /// Read-only queries, dry-run previews, and recovery/reset actions bypass the disclaimer.
+    pub fn requires_tuning_disclaimer(&self) -> bool {
+        matches!(
+            self,
+            Self::CoSetAll { dry_run: false, .. }
+                | Self::CoSetCores { dry_run: false, .. }
+                | Self::CoSetIgpu { dry_run: false, .. }
+                | Self::ShaperSetTier { dry_run: false, .. }
+                | Self::ShaperSetAll { dry_run: false, .. }
+                | Self::PboSet { dry_run: false, .. }
+                | Self::ApuSet { dry_run: false, .. }
+                | Self::ProfileApply { dry_run: false, .. }
+                | Self::Sweep { dry_run: false, .. }
+                | Self::PersistSave { .. }
+                | Self::PersistSetService { enable: true, .. }
+        )
+    }
+
     /// Return the live (non-dry-run) counterpart of a dry-run action.
     pub fn into_live(self) -> Self {
         match self {

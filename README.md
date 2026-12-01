@@ -5,12 +5,12 @@
 [![AUR zensmu-bin](https://img.shields.io/aur/version/zensmu-bin?label=AUR%20zensmu-bin)](https://aur.archlinux.org/packages/zensmu-bin)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Safety-first Rust CLI, live TUI (`zensmu top`), and unprivileged desktop GUI (`zensmu-gui`) for AMD Ryzen SMU control and telemetry on Linux.**
+**Rust CLI, live TUI (`zensmu top`), and unprivileged desktop GUI (`zensmu-gui`) for AMD Ryzen SMU control and telemetry on Linux — built with verification, rollback, and crash-guard protections.**
 
 Uses the maintained [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS kernel module (`/sys/kernel/ryzen_smu_drv`, v0.2.0+ hard fork of `ryzen_smu` with Zen 5 / Krackan / Gorgon / Fire Range / Shimada Peak, mailbox safety & Clang kernel fixes) — no custom kernel required.
 
 > [!WARNING]
-> **Disclaimer:** Modifying CPU voltage, power, and thermal limits via SMU carries inherent risk of system instability, data loss, voided warranty, or hardware damage — use at your own risk.
+> **Disclaimer:** Modifying CPU voltage, power, and thermal limits via SMU carries inherent risk of system instability, crashes, data loss, voided warranty, or hardware damage. Built-in guardrails reduce risk but cannot eliminate it — use at your own risk.
 
 ### Live TUI (`zensmu top`)
 
@@ -29,7 +29,7 @@ Uses the maintained [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_s
 ## Highlights
 
 - **CLI, TUI, and GUI in one workspace:** scriptable `zensmu` (with `--json`), `btop`-style `zensmu top`, and unprivileged `zensmu-gui` (elevates narrowly via `pkexec` only on demand).
-- **Hardware-safe SMU transport:** defeats `ryzen_smu 0.1.7`'s `smu.c:213` false-OK bug via read-only SMN RSP + read-after-write verification, serializes mailbox calls with `flock`, cross-checks `CPUID`, discovers harvested cores automatically, and guards writes with `--dry-run`, `--confirm-within`, snapshots/rollback, and a boot-loop crash guard.
+- **Defensive SMU transport & write guardrails:** defeats `ryzen_smu 0.1.7`'s `smu.c:213` false-OK bug via read-only SMN RSP + read-after-write verification, serializes mailbox calls with `flock`, cross-checks `CPUID`, discovers harvested cores automatically, and guards writes with `--dry-run`, `--confirm-within`, snapshots/rollback, and a boot-loop crash guard.
 - **Full Desktop & Mobile APU tuning:** Curve Optimizer (per-core, all-core, iGPU), Zen 5 15-point Curve Shaper, PBO (`PPT`, `TDC`, `EDC`, `Tctl`, `Scalar`, `Fmax`), APU DPTC limits, and `systemd` boot/resume persistence.
 - **Built-in testing & telemetry:** per-core CO stability tester (`zensmu test`), CSV/JSONL/Phoronix Test Suite recording (`zensmu record`), and unprivileged Prometheus exporter (`zensmu export`).
 

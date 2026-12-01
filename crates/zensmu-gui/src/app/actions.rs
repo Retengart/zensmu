@@ -14,6 +14,7 @@ use zensmu_core::config::profile::Profile;
 use zensmu_core::ops::co::CoSnapshot;
 use zensmu_core::ops::pbo::PboStatus;
 use zensmu_core::report::{collect_debug_report, ReportOptions};
+use zensmu_core::safety::disclaimer;
 use zensmu_core::safety::snapshot::SmuStateSnapshot;
 use zensmu_core::transport::sysfs::SysfsTransport;
 
@@ -33,12 +34,38 @@ impl ZensmuApp {
     }
 
     /// Dispatch a `zensmu` CLI action on the background thread.
+    ///
+    /// Live tuning/persistence writes are intercepted once by the hardware risk disclaimer modal
+    /// until the user acknowledges it.
     pub fn dispatch_cli(&mut self, action: CliAction, ctx: &egui::Context) {
         if self.runner.is_busy() {
             self.set_toast(ToastLevel::Warning, ERR_COMMAND_ALREADY_RUNNING);
             return;
         }
+        if !self.disclaimer_accepted && action.requires_tuning_disclaimer() {
+            self.disclaimer_modal = Some(action);
+            return;
+        }
         self.runner.dispatch(action, ctx.clone());
+    }
+
+    /// Decline the first-write risk disclaimer modal and clean up any staged temporary files.
+    pub fn dismiss_disclaimer_modal(&mut self) {
+        self.disclaimer_modal = None;
+        self.cleanup_staging_profile();
+        self.cleanup_staging_persist();
+    }
+
+    /// Acknowledge the first-write risk disclaimer, persist acceptance, and dispatch the pending action.
+    pub fn accept_disclaimer_modal(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.disclaimer_modal.take() else {
+            return;
+        };
+        self.disclaimer_accepted = true;
+        if self.persist_prefs {
+            let _ = disclaimer::record_acknowledgment();
+        }
+        self.dispatch_cli(action, ctx);
     }
 
     /// Validate the TOML buffer in-process against the detected hardware without root.

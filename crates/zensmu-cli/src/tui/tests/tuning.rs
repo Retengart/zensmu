@@ -567,3 +567,71 @@ fn tune_reports_accepted_limit_without_pm_readback() {
     assert!(message.contains("readback unavailable"), "{message}");
     assert!(message.contains("Tctl"), "{message}");
 }
+
+#[test]
+fn tune_first_write_shows_disclaimer_and_persists_ack() {
+    let (transport, hw) = mock_9700x();
+    let tmp = tempfile::tempdir().unwrap();
+    let ack_path = tmp.path().join("disclaimer.ack");
+    let mut app = App::new(500);
+    app.active_tab = ViewTab::Tune;
+    app.test_allow_writes = true;
+    app.disclaimer_accepted = false;
+    app.disclaimer_ack_path_override = Some(ack_path.clone());
+    app.snapshot_store = SnapshotStore::new(tmp.path().join("state"));
+    app.refresh_mailbox(&transport, &hw);
+    app.staged.insert(TuneParam::CoAll, TuneValue::Int(-15));
+
+    let press = |key| KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE);
+
+    // Confirming dry-run modal triggers the first-write disclaimer without writing yet
+    app.handle_key(press('a'), &transport, &hw);
+    assert!(app.confirm_modal.is_some());
+    app.handle_key(press('y'), &transport, &hw);
+    assert!(app.confirm_modal.is_none());
+    assert!(app.disclaimer_modal.is_some());
+    assert!(!ack_path.exists());
+    assert_eq!(
+        app.staged.get(&TuneParam::CoAll),
+        Some(&TuneValue::Int(-15))
+    );
+
+    // Render disclaimer modal cleanly at narrow and wide terminal sizes
+    for (w, h) in [(80u16, 24u16), (120, 36)] {
+        let backend = TestBackend::new(w, h);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+        let rendered = buffer_text(&terminal);
+        assert!(rendered.contains("Hardware Tuning Risk Disclaimer"));
+    }
+
+    // Declining keeps disclaimer unaccepted and sends no SMU writes
+    app.handle_key(press('n'), &transport, &hw);
+    assert!(app.disclaimer_modal.is_none());
+    assert!(!app.disclaimer_accepted);
+    assert!(!ack_path.exists());
+
+    // Accepting persists the marker file and executes the staged write immediately
+    app.handle_key(press('a'), &transport, &hw);
+    app.handle_key(press('y'), &transport, &hw);
+    assert!(app.disclaimer_modal.is_some());
+    app.handle_key(press('y'), &transport, &hw);
+    assert!(app.disclaimer_modal.is_none());
+    assert!(app.disclaimer_accepted);
+    assert!(ack_path.is_file());
+    assert!(app.staged.is_empty());
+
+    // Subsequent writes no longer show the disclaimer
+    app.staged.insert(TuneParam::CoAll, TuneValue::Int(-10));
+    app.handle_key(press('a'), &transport, &hw);
+    app.handle_key(press('y'), &transport, &hw);
+    assert!(app.disclaimer_modal.is_none());
+    assert!(app.staged.is_empty());
+
+    // Reset/recovery actions bypass the disclaimer even when unaccepted
+    app.disclaimer_accepted = false;
+    app.handle_key(press('Z'), &transport, &hw);
+    assert!(app.confirm_modal.is_some());
+    app.handle_key(press('y'), &transport, &hw);
+    assert!(app.disclaimer_modal.is_none());
+}

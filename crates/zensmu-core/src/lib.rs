@@ -1,4 +1,4 @@
-//! `zensmu-core`: Safety-first library for AMD Ryzen SMU control and telemetry.
+//! `zensmu-core`: Rust library for AMD Ryzen SMU control and telemetry.
 
 pub mod bench;
 pub mod config;

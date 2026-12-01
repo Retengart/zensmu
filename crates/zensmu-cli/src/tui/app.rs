@@ -16,6 +16,7 @@ use zensmu_core::ops::pm_table::{self, TelemetrySnapshot};
 use zensmu_core::ops::shaper;
 use zensmu_core::recorder::{self, RecordConfig, RecordFormat, TelemetryRecorder};
 use zensmu_core::report::SystemBoardInfo;
+use zensmu_core::safety::disclaimer;
 use zensmu_core::safety::persist::{self, PersistPaths, PersistStatus};
 use zensmu_core::safety::snapshot::SnapshotStore;
 use zensmu_core::transport::SmuTransport;
@@ -46,6 +47,10 @@ pub(super) struct App {
     pub(super) board_caps: BTreeMap<TuneParam, u32>,
     pub(super) allow_extreme: bool,
     pub(super) confirm_modal: Option<ConfirmModal>,
+    pub(super) disclaimer_accepted: bool,
+    pub(super) disclaimer_modal: Option<ConfirmModal>,
+    #[cfg(test)]
+    pub(super) disclaimer_ack_path_override: Option<PathBuf>,
     pub(super) snapshot_store: SnapshotStore,
     pub(super) persist_paths: PersistPaths,
     pub(super) persist_status: PersistStatus,
@@ -106,6 +111,13 @@ impl App {
             board_caps: BTreeMap::new(),
             allow_extreme: false,
             confirm_modal: None,
+            #[cfg(test)]
+            disclaimer_accepted: true,
+            #[cfg(not(test))]
+            disclaimer_accepted: disclaimer::is_acknowledged(),
+            disclaimer_modal: None,
+            #[cfg(test)]
+            disclaimer_ack_path_override: None,
             snapshot_store: SnapshotStore::default(),
             persist_paths,
             persist_status,
@@ -134,6 +146,20 @@ impl App {
         #[cfg(not(test))]
         {
             self.is_root
+        }
+    }
+
+    pub(super) fn record_disclaimer_ack(&mut self) {
+        self.disclaimer_accepted = true;
+        #[cfg(test)]
+        {
+            if let Some(ref path) = self.disclaimer_ack_path_override {
+                let _ = disclaimer::record_acknowledgment_at(path);
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let _ = disclaimer::record_acknowledgment();
         }
     }
 

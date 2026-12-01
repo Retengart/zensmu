@@ -222,6 +222,11 @@ impl App {
             return;
         }
 
+        if !self.disclaimer_accepted && modal.action.requires_tuning_disclaimer() {
+            self.disclaimer_modal = Some(modal);
+            return;
+        }
+
         if modal.action.is_persist_action() {
             self.execute_persist_modal_action(&modal.action, transport, hw);
             return;

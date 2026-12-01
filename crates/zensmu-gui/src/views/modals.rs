@@ -6,6 +6,103 @@ use crate::app::{open_url_in_browser, PersistConfirmTarget, ZensmuApp};
 use crate::elevate::CliAction;
 use eframe::egui::{self, RichText, Stroke};
 use zensmu_core::report::GITHUB_REPO;
+use zensmu_core::safety::disclaimer::{
+    DISCLAIMER_GUARDRAILS_NOTE, DISCLAIMER_SUMMARY, DISCLAIMER_TITLE,
+};
+
+/// One-time hardware-tuning risk disclaimer modal shown before the first live SMU/persist write.
+pub fn render_disclaimer_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
+    let Some(pending) = app.disclaimer_modal.clone() else {
+        return;
+    };
+
+    let mut cancel_clicked = false;
+    let mut accept_clicked = false;
+
+    let max_w = (ctx.screen_rect().width() - 32.0).max(320.0);
+    let max_h = (ctx.screen_rect().height() - 32.0).max(240.0);
+
+    egui::Window::new(DISCLAIMER_TITLE)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(540.0_f32.min(max_w))
+        .max_width(max_w)
+        .max_height(max_h)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(
+            egui::Frame::window(&ctx.style())
+                .fill(BG_CARD)
+                .stroke(Stroke::new(1.5_f32, ACCENT_AMBER)),
+        )
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("disclaimer_modal_body_scroll")
+                .max_height((max_h - 110.0).clamp(80.0, 320.0))
+                .show(ui, |ui| {
+                    egui::Frame::NONE
+                        .fill(BG_PANEL)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(DISCLAIMER_SUMMARY)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(DISCLAIMER_GUARDRAILS_NOTE)
+                                    .small()
+                                    .color(TEXT_MUTED),
+                            );
+                        });
+
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Pending action:").small().color(TEXT_MUTED));
+                        ui.label(
+                            RichText::new(pending.title())
+                                .small()
+                                .strong()
+                                .color(ACCENT_AMBER),
+                        );
+                    });
+                });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            split_or_wrap_row(
+                ui,
+                "disclaimer_modal_actions",
+                |ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel_clicked = true;
+                    }
+                },
+                |ui| {
+                    if ui
+                        .add_enabled(
+                            !app.runner.is_busy(),
+                            cta_button("I Understand — Continue", CTA_CRIMSON),
+                        )
+                        .clicked()
+                    {
+                        accept_clicked = true;
+                    }
+                },
+            );
+        });
+
+    if accept_clicked {
+        app.accept_disclaimer_modal(ctx);
+    } else if cancel_clicked {
+        app.dismiss_disclaimer_modal();
+    }
+}
 
 /// Modal confirming boot persistence & systemd changes before invoking `pkexec`.
 pub fn render_persist_confirm_modal(app: &mut ZensmuApp, ctx: &egui::Context) {

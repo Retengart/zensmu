@@ -1,4 +1,4 @@
-//! `zensmu` — Safety-first CLI and live TUI for AMD Ryzen SMU control and telemetry.
+//! `zensmu` — Rust CLI and live TUI for AMD Ryzen SMU control and telemetry.
 
 mod commands;
 mod doctor;

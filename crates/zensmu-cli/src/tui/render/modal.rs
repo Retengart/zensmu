@@ -9,6 +9,73 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Clear, Paragraph, Row, Table, Wrap};
 use ratatui::Frame;
+use zensmu_core::safety::disclaimer::{
+    DISCLAIMER_GUARDRAILS_NOTE, DISCLAIMER_SUMMARY, DISCLAIMER_TITLE,
+};
+
+// ---------------------------------------------------------------------------
+// First-Write Risk Disclaimer Modal Overlay
+// ---------------------------------------------------------------------------
+
+pub(super) fn draw_disclaimer_modal(frame: &mut Frame, root: Rect, pending: &ConfirmModal) {
+    let pct_x = if root.width < 92 { 92 } else { 72 };
+    let pct_y = if root.height < 24 { 78 } else { 52 };
+    let popup = centered_rect(pct_x, pct_y, root);
+    frame.render_widget(Clear, popup);
+
+    let title = format!(" {DISCLAIMER_TITLE} ");
+    let block = modal_frame_block(title.as_str(), palette::ORANGE);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    if inner.height < 5 || inner.width < 20 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(3), Constraint::Length(2)])
+        .split(inner);
+
+    let body = vec![
+        Line::from(Span::styled(
+            DISCLAIMER_SUMMARY,
+            Style::default()
+                .fg(palette::FG)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            DISCLAIMER_GUARDRAILS_NOTE,
+            Style::default().fg(palette::MUTED),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Pending action: ", Style::default().fg(palette::DIM)),
+            Span::styled(pending.title.trim(), Style::default().fg(palette::ORANGE)),
+        ]),
+    ];
+    frame.render_widget(Paragraph::new(body).wrap(Wrap { trim: false }), chunks[0]);
+
+    let actions = vec![
+        Line::from(""),
+        Line::from(vec![
+            badge_span(" [y / Enter] I Understand — Continue ", palette::ORANGE),
+            Span::raw("   "),
+            Span::styled(
+                " [n / Esc] Cancel ",
+                Style::default()
+                    .fg(palette::FG)
+                    .bg(palette::ROW_HL)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+    ];
+    frame.render_widget(
+        Paragraph::new(actions).alignment(Alignment::Center),
+        chunks[1],
+    );
+}
 
 // ---------------------------------------------------------------------------
 // Dry-Run Confirmation Modal Overlay

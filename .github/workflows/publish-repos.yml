@@ -239,7 +239,7 @@ jobs:
             <main>
               <h1><span>zensmu</span> Linux Package Repositories</h1>
               <p class="meta">
-                Safety-first AMD Ryzen SMU CLI, live TUI, GUI, and first-class DKMS <code>ryzen_smu</code> kernel driver support.
+                AMD Ryzen SMU CLI, live TUI, GUI, and first-class DKMS <code>ryzen_smu</code> kernel driver support.
                 Latest release: <strong>${LATEST_TAG}</strong> &middot; Updated ${UPDATED_UTC} &middot;
                 <a href="https://github.com/${GH_REPO}">GitHub</a> &middot;
                 <a href="https://github.com/${GH_REPO}/releases">Releases</a>

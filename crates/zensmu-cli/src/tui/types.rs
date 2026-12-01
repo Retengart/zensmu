@@ -280,6 +280,18 @@ impl ConfirmAction {
             Self::PersistLiveAndEnable | Self::ToggleBootService { .. } | Self::ClearBootGuard
         )
     }
+
+    /// Returns `true` for live tuning/persistence actions that require a one-time risk disclaimer.
+    /// Recovery/reset/disable actions bypass the disclaimer so restoring stock state is never blocked.
+    pub(super) fn requires_tuning_disclaimer(&self) -> bool {
+        matches!(
+            self,
+            Self::ApplyStaged { .. }
+                | Self::RunSweep { .. }
+                | Self::PersistLiveAndEnable
+                | Self::ToggleBootService { enable: true }
+        )
+    }
 }
 
 #[derive(Debug, Clone)]

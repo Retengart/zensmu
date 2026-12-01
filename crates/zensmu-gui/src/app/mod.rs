@@ -41,6 +41,7 @@ use zensmu_core::ops::co::CoSnapshot;
 use zensmu_core::ops::pbo::PboStatus;
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::report::SystemBoardInfo;
+use zensmu_core::safety::disclaimer;
 use zensmu_core::safety::guard::BootLoopGuard;
 use zensmu_core::safety::persist::{read_persist_status, PersistPaths, PersistStatus};
 use zensmu_core::safety::snapshot::SnapshotStore;
@@ -102,7 +103,9 @@ pub struct ZensmuApp {
     staging_persist_path: Option<PathBuf>,
     staging_profile_path: Option<PathBuf>,
 
-    // Dry-run confirmation modal, report modal & async pkexec runner
+    // Dry-run confirmation modal, first-write risk disclaimer, report modal & async pkexec runner
+    pub disclaimer_accepted: bool,
+    pub disclaimer_modal: Option<crate::elevate::CliAction>,
     pub pending_modal: Option<DryRunModal>,
     pub report_modal: ReportModalState,
     pub runner: CommandRunner,
@@ -162,6 +165,8 @@ impl ZensmuApp {
             persist_confirm: None,
             staging_persist_path: None,
             staging_profile_path: None,
+            disclaimer_accepted: disclaimer::is_acknowledged(),
+            disclaimer_modal: None,
             pending_modal: None,
             report_modal: ReportModalState::default(),
             runner,
@@ -400,6 +405,7 @@ impl ZensmuApp {
 
         views::render_dry_run_modal(self, ctx);
         views::render_persist_confirm_modal(self, ctx);
+        views::render_disclaimer_modal(self, ctx);
         views::render_report_modal(self, ctx);
     }
 
@@ -511,6 +517,8 @@ impl ZensmuApp {
             persist_confirm: None,
             staging_persist_path: None,
             staging_profile_path: None,
+            disclaimer_accepted: true,
+            disclaimer_modal: None,
             pending_modal: None,
             report_modal: ReportModalState::default(),
             runner: CommandRunner::new(false),

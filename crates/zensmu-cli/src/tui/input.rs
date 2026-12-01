@@ -28,6 +28,28 @@ impl App {
         }
     }
 
+    pub(super) fn handle_disclaimer_modal_key(
+        &mut self,
+        code: KeyCode,
+        transport: &dyn SmuTransport,
+        hw: &HardwareContext,
+    ) {
+        match code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                if let Some(pending) = self.disclaimer_modal.take() {
+                    self.record_disclaimer_ack();
+                    self.confirm_modal = Some(pending);
+                    self.execute_confirmed_modal(transport, hw);
+                }
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                self.disclaimer_modal = None;
+                self.set_flash("Disclaimer declined (no SMU writes sent)");
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn handle_modal_key(
         &mut self,
         code: KeyCode,
@@ -215,6 +237,10 @@ impl App {
         }
 
         // Modal key handling takes highest precedence (live telemetry keeps ticking in run_tui!)
+        if self.disclaimer_modal.is_some() {
+            self.handle_disclaimer_modal_key(key.code, transport, hw);
+            return false;
+        }
         if self.confirm_modal.is_some() {
             self.handle_modal_key(key.code, transport, hw);
             return false;

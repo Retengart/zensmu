@@ -843,6 +843,26 @@ fn narrow_tiled_viewports_and_modals_stay_responsive_and_unclipped() {
             );
         }
 
+        // First-write risk disclaimer modal
+        {
+            let ctx = egui::Context::default();
+            configure_dark_cockpit_theme(&ctx);
+            let mut app = ZensmuApp::new_for_test(Some(hw_9950x3d()), Some(telemetry_9950x3d()));
+            app.disclaimer_accepted = false;
+            app.disclaimer_modal = Some(CliAction::CoSetAll {
+                margin: -20,
+                allow_extreme: false,
+                dry_run: false,
+            });
+            let texts = render_settled_texts(&mut app, &ctx, vp, zoom, 5);
+            let cancel = find_text(&texts, "Cancel");
+            assert!(
+                cancel.rect.bottom() <= logical_h + 1.0 && cancel.rect.right() <= logical_w + 1.0,
+                "DisclaimerModal Cancel button clipped off-screen at {vp_name}: {:?}",
+                cancel.rect
+            );
+        }
+
         // Report modal
         {
             let ctx = egui::Context::default();
@@ -882,4 +902,53 @@ fn narrow_tiled_viewports_and_modals_stay_responsive_and_unclipped() {
             );
         }
     }
+}
+
+#[test]
+fn first_write_disclaimer_gates_live_tuning_only() {
+    use crate::elevate::CliAction;
+
+    let ctx = egui::Context::default();
+    let mut app = ZensmuApp::new_for_test(Some(hw_9950x3d()), Some(telemetry_9950x3d()));
+    app.disclaimer_accepted = false;
+
+    // Live tuning write is intercepted and does not spawn the background runner
+    let live_co = CliAction::CoSetAll {
+        margin: -15,
+        allow_extreme: false,
+        dry_run: false,
+    };
+    assert!(live_co.requires_tuning_disclaimer());
+    app.dispatch_cli(live_co.clone(), &ctx);
+    assert_eq!(app.disclaimer_modal, Some(live_co));
+    assert!(!app.runner.is_busy());
+
+    // Dismissing clears the modal without accepting
+    app.dismiss_disclaimer_modal();
+    assert!(app.disclaimer_modal.is_none());
+    assert!(!app.disclaimer_accepted);
+
+    // Dry-run previews, read-only queries, and recovery/reset actions do not require disclaimer
+    assert!(!CliAction::CoSetAll {
+        margin: -15,
+        allow_extreme: false,
+        dry_run: true,
+    }
+    .requires_tuning_disclaimer());
+    assert!(!CliAction::Status.requires_tuning_disclaimer());
+    assert!(!CliAction::Rollback { dry_run: false }.requires_tuning_disclaimer());
+    assert!(!CliAction::Reset { dry_run: false }.requires_tuning_disclaimer());
+    assert!(!CliAction::CoReset { dry_run: false }.requires_tuning_disclaimer());
+    assert!(!CliAction::PersistSetService {
+        enable: false,
+        remove_profile: false,
+        allow_extreme: false,
+    }
+    .requires_tuning_disclaimer());
+    assert!(CliAction::PersistSave {
+        from_path: None,
+        enable: true,
+        allow_extreme: false,
+    }
+    .requires_tuning_disclaimer());
 }

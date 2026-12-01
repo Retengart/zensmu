@@ -25,12 +25,13 @@ use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use std::path::PathBuf;
 
-/// Safety-first CLI and live TUI for AMD Ryzen SMU control and telemetry.
+/// Rust CLI and live TUI for AMD Ryzen SMU control and telemetry.
 #[derive(Debug, Parser)]
 #[command(
     name = "zensmu",
     version,
-    about = "Safety-first CLI and live TUI for AMD Ryzen SMU control and telemetry",
+    about = "Rust CLI and live TUI for AMD Ryzen SMU control and telemetry",
+    after_long_help = zensmu_core::safety::disclaimer::CLI_HELP_DISCLAIMER,
     propagate_version = true
 )]
 pub struct Cli {

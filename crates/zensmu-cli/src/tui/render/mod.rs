@@ -51,7 +51,9 @@ pub(super) fn draw_ui(frame: &mut Frame, app: &App, hw: &HardwareContext) {
 
     draw_footer(frame, chunks[2], app);
 
-    if let Some(ref modal) = app.confirm_modal {
+    if let Some(ref modal) = app.disclaimer_modal {
+        modal::draw_disclaimer_modal(frame, root, modal);
+    } else if let Some(ref modal) = app.confirm_modal {
         modal::draw_confirm_modal(frame, root, app, modal);
     } else if app.show_help {
         modal::draw_help_popup(frame, root);

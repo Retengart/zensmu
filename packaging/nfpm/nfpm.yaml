@@ -7,7 +7,7 @@ section: utils
 priority: optional
 maintainer: "Braulio Oliveira <brauliobo@gmail.com>"
 description: |
-  Safety-first Rust CLI, live TUI (zensmu top), and unprivileged GUI (zensmu-gui)
+  Rust CLI, live TUI (zensmu top), and unprivileged GUI (zensmu-gui)
   for AMD Ryzen SMU control, Curve Optimizer, PBO/APU limits, and live telemetry.
 vendor: zensmu
 homepage: https://github.com/brauliobo/zensmu

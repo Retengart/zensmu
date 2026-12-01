@@ -4,7 +4,7 @@
 Name:           zensmu
 Version:        0.7.3
 Release:        1%{?dist}
-Summary:        Safety-first Rust CLI, live TUI, and unprivileged GUI for AMD Ryzen SMU control and telemetry
+Summary:        Rust CLI, live TUI, and unprivileged GUI for AMD Ryzen SMU control and telemetry
 
 License:        MIT
 URL:            https://github.com/brauliobo/zensmu
@@ -34,7 +34,7 @@ Recommends:     libxcb
 Suggests:       ryzen-smu-dkms
 
 %description
-Safety-first Rust CLI (zensmu), live TUI (zensmu top), unprivileged desktop GUI
+Rust CLI (zensmu), live TUI (zensmu top), unprivileged desktop GUI
 (zensmu-gui), and Prometheus telemetry exporter for AMD Ryzen SMU control,
 Curve Optimizer, Curve Shaper, PBO/APU limits, and live telemetry on Linux.
 

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Safety-first CLI and live TUI for AMD Ryzen SMU control and telemetry"
+description = "Rust CLI and live TUI for AMD Ryzen SMU control and telemetry"
 
 [[bin]]
 name = "zensmu"

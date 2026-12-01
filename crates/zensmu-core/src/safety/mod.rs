@@ -1,4 +1,5 @@
 pub mod bounds;
+pub mod disclaimer;
 pub mod guard;
 pub mod persist;
 pub mod snapshot;
