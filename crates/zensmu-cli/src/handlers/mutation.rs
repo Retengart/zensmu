@@ -214,6 +214,16 @@ pub(super) fn wait_for_confirmation_or_rollback(
     ops: Vec<PlannedOp>,
 ) -> Result<CliOutcome> {
     install_sigint_handler();
+    if !cli.quiet && !cli.json {
+        let missing: Vec<_> = ops
+            .iter()
+            .filter(|op| op.readback_unavailable)
+            .map(|op| op.description.as_str())
+            .collect();
+        if !missing.is_empty() {
+            eprintln!("Readback unavailable: {}", missing.join(", "));
+        }
+    }
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let mut last_shown = u64::MAX;
 

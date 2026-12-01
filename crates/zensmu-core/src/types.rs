@@ -219,6 +219,9 @@ pub struct PlannedOp {
     pub args: SmuArgs,
     pub current: Option<String>,
     pub target: String,
+    /// The SMU accepted the write, but the corresponding limit could not be read back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub readback_unavailable: bool,
 }
 
 /// Curve Shaper frequency tier (Zen 5).

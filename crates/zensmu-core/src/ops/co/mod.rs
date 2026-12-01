@@ -453,6 +453,7 @@ pub fn plan_set_co_all(
         args: [encode_psm_margin(i32::from(validated)), 0, 0, 0, 0, 0],
         current: current_summary,
         target: validated.to_string(),
+        readback_unavailable: false,
     })
 }
 
@@ -616,6 +617,7 @@ pub fn set_co_cores(
             args: [arg0, 0, 0, 0, 0, 0],
             current: None,
             target: validated.to_string(),
+            readback_unavailable: false,
         });
     }
 
@@ -683,6 +685,7 @@ pub fn set_igpu_co(
         args: [encode_psm_margin(i32::from(validated)), 0, 0, 0, 0, 0],
         current: None,
         target: validated.to_string(),
+        readback_unavailable: false,
     };
 
     if dry_run {

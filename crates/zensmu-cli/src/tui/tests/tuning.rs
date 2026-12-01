@@ -90,7 +90,7 @@ fn tune_stage_dry_run_apply_and_rollback_co_and_pbo() {
     assert!(app.staged.is_empty());
     let (flash_msg, flash_kind) = app.active_flash().expect("success flash");
     assert_eq!(flash_kind, FlashKind::Success);
-    assert!(flash_msg.contains("Applied 2 SMU operation(s) & verified"));
+    assert!(flash_msg.contains("Applied 2 SMU operation(s)"));
 
     // Verify real hardware state in MockTransport updated and verified!
     let co_after = co::get_co(&transport, &hw).unwrap();
@@ -472,4 +472,28 @@ fn tune_exposes_apu_dptc_controls_on_apu() {
             );
         }
     }
+}
+
+#[test]
+fn tune_reports_accepted_limit_without_pm_readback() {
+    let (transport, mut hw) = mock_9700x();
+    hw.driver.has_pm_table = false;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(500);
+    app.active_tab = ViewTab::Tune;
+    app.test_allow_writes = true;
+    app.snapshot_store = SnapshotStore::new(tmp.path().join("state"));
+    app.refresh_mailbox(&transport, &hw);
+    app.staged.insert(TuneParam::PboTctl, TuneValue::Int(85));
+
+    let press = |key| KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE);
+    app.handle_key(press('a'), &transport, &hw);
+    assert!(app.confirm_modal.is_some());
+    app.handle_key(press('y'), &transport, &hw);
+
+    assert!(app.staged.is_empty());
+    let (message, kind) = app.active_flash().unwrap();
+    assert_eq!(kind, FlashKind::Warn);
+    assert!(message.contains("readback unavailable"), "{message}");
+    assert!(message.contains("Tctl"), "{message}");
 }

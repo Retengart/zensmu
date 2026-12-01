@@ -6,7 +6,8 @@ use crate::hw::identity::HardwareContext;
 use crate::hw::profiles::OpcodeSpec;
 use crate::ops::co::{check_mailbox_health, send_verified};
 use crate::ops::{
-    execute_ops, push_dual_op, verify_pm_limits, verify_pm_limits_with_retry, ExecOp,
+    execute_ops, mark_missing_readback, push_dual_op, verify_pm_limits,
+    verify_pm_limits_with_retry, ExecOp,
 };
 use crate::safety::bounds;
 use crate::transport::SmuTransport;
@@ -234,6 +235,7 @@ pub fn set_pbo(
 
     let mut planned = Vec::new();
     let mut exec_ops = Vec::new();
+    let mut pm_ops = Vec::new();
 
     if let Some(ppt_w) = req.ppt_w {
         let op = caps.set_ppt.ok_or_else(|| Error::UnsupportedCapability {
@@ -241,6 +243,7 @@ pub fn set_pbo(
             codename: codename.clone(),
         })?;
         bounds::validate_ppt_watts(ppt_w, allow_extreme)?;
+        pm_ops.push((planned.len(), "pbo.ppt_w"));
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -257,6 +260,7 @@ pub fn set_pbo(
             codename: codename.clone(),
         })?;
         bounds::validate_tdc_amps(tdc_a, allow_extreme)?;
+        pm_ops.push((planned.len(), "pbo.tdc_a"));
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -273,6 +277,7 @@ pub fn set_pbo(
             codename: codename.clone(),
         })?;
         bounds::validate_edc_amps(edc_a, allow_extreme)?;
+        pm_ops.push((planned.len(), "pbo.edc_a"));
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -291,6 +296,7 @@ pub fn set_pbo(
         // Hard ceiling is 95 C on desktop (non-overridable) and 105 C on mobile APUs
         // (soft max 95 C, requiring allow_extreme above 95 C).
         bounds::validate_tctl_celsius_for(hw.codename, tctl_c, allow_extreme)?;
+        pm_ops.push((planned.len(), "pbo.tctl_c"));
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -319,6 +325,7 @@ pub fn set_pbo(
                 args: en_args,
                 current: None,
                 target: "enabled".into(),
+                readback_unavailable: false,
             });
             exec_ops.push(ExecOp::Single(en_op, en_args));
         }
@@ -370,6 +377,7 @@ pub fn set_pbo(
             args,
             current: current_fmax.map(|c| format!("{c} MHz")),
             target: format!("{fmax_mhz} MHz"),
+            readback_unavailable: false,
         });
         exec_ops.push(ExecOp::Single(op, args));
     }
@@ -407,10 +415,8 @@ pub fn set_pbo(
     }
 
     // Read-after-write verification: PPT/TDC/EDC/Tctl via PM table when supported & readable
-    let need_pm_verify =
-        req.ppt_w.is_some() || req.tdc_a.is_some() || req.edc_a.is_some() || req.tctl_c.is_some();
-    if need_pm_verify && hw.driver.has_pm_table {
-        verify_pm_limits_with_retry(transport, hw, |telem| {
+    if !pm_ops.is_empty() {
+        let missing = verify_pm_limits_with_retry(transport, hw, |telem| {
             verify_pm_limits(&[
                 ("pbo.ppt_w", req.ppt_w, telem.ppt_limit_w, "W"),
                 ("pbo.tdc_a", req.tdc_a, telem.tdc_limit_a, "A"),
@@ -418,6 +424,7 @@ pub fn set_pbo(
                 ("pbo.tctl_c", req.tctl_c, telem.tctl_limit_c, "C"),
             ])
         })?;
+        mark_missing_readback(&mut planned, &pm_ops, missing);
     }
 
     Ok(planned)
@@ -444,6 +451,70 @@ mod tests {
             capabilities: capabilities_for(Codename::GraniteRidge).unwrap(),
         };
         (transport, hw)
+    }
+
+    #[test]
+    fn set_pbo_marks_only_the_limit_without_readback() {
+        use crate::transport::{DriverSysfsInfo, MailboxResponse};
+        use crate::types::Mailbox;
+
+        struct MissingEdc(MockTransport);
+        impl SmuTransport for MissingEdc {
+            fn read_info(&self) -> Result<DriverSysfsInfo> {
+                self.0.read_info()
+            }
+            fn read_pm_table(&self) -> Result<Vec<u8>> {
+                let mut raw = self.0.read_pm_table()?;
+                raw[0x0FC..0x100].copy_from_slice(&f32::NAN.to_le_bytes());
+                Ok(raw)
+            }
+            fn send_command(
+                &self,
+                mailbox: Mailbox,
+                opcode: u32,
+                args: [u32; 6],
+                rsp: Option<u32>,
+            ) -> Result<MailboxResponse> {
+                self.0.send_command(mailbox, opcode, args, rsp)
+            }
+            fn read_smn(&self, address: u32) -> Result<u32> {
+                self.0.read_smn(address)
+            }
+        }
+
+        let (transport, hw) = mock_9700x_ctx();
+        let transport = MissingEdc(transport);
+        let request = PboSetRequest {
+            edc_a: Some(170),
+            tctl_c: Some(85),
+            ..PboSetRequest::default()
+        };
+        let plan = set_pbo(&transport, &hw, &request, false, false).unwrap();
+        let json = serde_json::to_value(plan).unwrap();
+        assert_eq!(json[0]["readback_unavailable"], true, "{json}");
+        assert!(json[1].get("readback_unavailable").is_none(), "{json}");
+        let still_readable = pm_table::read_telemetry(&transport, &hw).unwrap();
+        assert_eq!(still_readable.tctl_limit_c, Some(85.0));
+    }
+
+    #[test]
+    fn set_pbo_reports_unavailable_table_without_blocking_the_write() {
+        let (transport, mut hw) = mock_9700x_ctx();
+        hw.driver.has_pm_table = false;
+        let request = PboSetRequest {
+            tctl_c: Some(85),
+            ..PboSetRequest::default()
+        };
+        let plan = set_pbo(&transport, &hw, &request, false, true).unwrap();
+        assert!(serde_json::to_value(plan).unwrap()[0]
+            .get("readback_unavailable")
+            .is_none());
+        assert!(transport.history().is_empty());
+        let applied = set_pbo(&transport, &hw, &request, false, false).unwrap();
+        assert_eq!(
+            serde_json::to_value(applied).unwrap()[0]["readback_unavailable"],
+            true
+        );
     }
 
     #[test]

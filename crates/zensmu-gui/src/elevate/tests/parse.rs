@@ -15,9 +15,11 @@ fn parse_planned_ops_supports_array_single_wrapped_and_error() {
         args: [0xFFEC, 0, 0, 0, 0, 0],
         current: Some("0".into()),
         target: "-20".into(),
+        readback_unavailable: false,
     };
 
     let arr_json = serde_json::to_string(&vec![op.clone()]).unwrap();
+    assert!(!arr_json.contains("readback_unavailable"));
     assert_eq!(parse_planned_ops(&arr_json).unwrap(), vec![op.clone()]);
 
     let single_json = serde_json::to_string(&op).unwrap();
@@ -38,7 +40,14 @@ fn parse_planned_ops_supports_array_single_wrapped_and_error() {
         "operations": [op.clone()]
     })
     .to_string();
-    assert_eq!(parse_planned_ops(&wrapped2).unwrap(), vec![op]);
+    assert_eq!(parse_planned_ops(&wrapped2).unwrap(), vec![op.clone()]);
+
+    let without_readback = PlannedOp {
+        readback_unavailable: true,
+        ..op
+    };
+    let applied = serde_json::json!({ "applied": true, "operations": [without_readback] });
+    assert!(parse_planned_ops(&applied.to_string()).unwrap()[0].readback_unavailable);
 
     let err_json = r#"{"ok": false, "error": "value exceeds soft limit"}"#;
     assert!(parse_planned_ops(err_json)

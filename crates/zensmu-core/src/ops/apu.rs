@@ -3,7 +3,8 @@
 use crate::error::{Error, Result};
 use crate::hw::identity::HardwareContext;
 use crate::ops::{
-    execute_ops, push_dual_op, verify_pm_limits, verify_pm_limits_with_retry, ExecOp,
+    execute_ops, mark_missing_readback, push_dual_op, verify_pm_limits,
+    verify_pm_limits_with_retry, ExecOp,
 };
 use crate::safety::bounds;
 use crate::transport::SmuTransport;
@@ -81,6 +82,7 @@ pub fn set_apu(
 
     let mut planned = Vec::new();
     let mut exec_ops = Vec::new();
+    let mut pm_ops = Vec::new();
 
     if let Some(stapm_w) = req.stapm_w {
         let op = caps
@@ -90,6 +92,7 @@ pub fn set_apu(
                 codename: codename.clone(),
             })?;
         bounds::validate_apu_watts("apu.stapm_w", stapm_w, allow_extreme)?;
+        pm_ops.push((planned.len(), "apu.stapm_w"));
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -130,6 +133,7 @@ pub fn set_apu(
             codename: codename.clone(),
         })?;
         bounds::validate_apu_fast_watts("apu.fast_w", fast_w, allow_extreme)?;
+        pm_ops.push((planned.len(), "apu.fast_w"));
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -154,6 +158,7 @@ pub fn set_apu(
                 codename: codename.clone(),
             })?;
         bounds::validate_apu_watts("apu.slow_w", slow_w, allow_extreme)?;
+        pm_ops.push((planned.len(), "apu.slow_w"));
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -190,6 +195,7 @@ pub fn set_apu(
                 codename: codename.clone(),
             })?;
         bounds::validate_apu_watts("apu.apu_slow_w", apu_slow_w, allow_extreme)?;
+        pm_ops.push((planned.len(), "apu.apu_slow_w"));
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -208,6 +214,7 @@ pub fn set_apu(
                 codename: codename.clone(),
             })?;
         bounds::validate_apu_soc_tdc_amps("apu.tdc_soc_a", tdc_soc_a, allow_extreme)?;
+        pm_ops.push((planned.len(), "apu.tdc_soc_a"));
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -226,6 +233,7 @@ pub fn set_apu(
                 codename: codename.clone(),
             })?;
         bounds::validate_apu_soc_edc_amps("apu.edc_soc_a", edc_soc_a, allow_extreme)?;
+        pm_ops.push((planned.len(), "apu.edc_soc_a"));
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -245,6 +253,7 @@ pub fn set_apu(
             })?;
         bounds::validate_skin_temp_celsius("apu.apu_skin_temp_c", apu_skin_temp_c, allow_extreme)?;
         // AMD APU skin temp uses Q8.8 fixed-point encoding (temp_c << 8).
+        pm_ops.push((planned.len(), "apu.apu_skin_temp_c"));
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -267,6 +276,7 @@ pub fn set_apu(
             dgpu_skin_temp_c,
             allow_extreme,
         )?;
+        pm_ops.push((planned.len(), "apu.dgpu_skin_temp_c"));
         push_dual_op(
             &mut planned,
             &mut exec_ops,
@@ -300,6 +310,7 @@ pub fn set_apu(
             args,
             current: None,
             target: label.into(),
+            readback_unavailable: false,
         });
         exec_ops.push(ExecOp::Single(op, args));
     }
@@ -310,16 +321,8 @@ pub fn set_apu(
 
     execute_ops(transport, hw, exec_ops)?;
 
-    let need_pm_verify = req.stapm_w.is_some()
-        || req.fast_w.is_some()
-        || req.slow_w.is_some()
-        || req.apu_slow_w.is_some()
-        || req.tdc_soc_a.is_some()
-        || req.edc_soc_a.is_some()
-        || req.apu_skin_temp_c.is_some()
-        || req.dgpu_skin_temp_c.is_some();
-    if need_pm_verify && hw.driver.has_pm_table {
-        verify_pm_limits_with_retry(transport, hw, |telem| {
+    if !pm_ops.is_empty() {
+        let missing = verify_pm_limits_with_retry(transport, hw, |telem| {
             verify_pm_limits(&[
                 ("apu.stapm_w", req.stapm_w, telem.stapm_limit_w, "W"),
                 ("apu.fast_w", req.fast_w, telem.ppt_limit_w, "W"),
@@ -346,6 +349,7 @@ pub fn set_apu(
                 ),
             ])
         })?;
+        mark_missing_readback(&mut planned, &pm_ops, missing);
     }
 
     Ok(planned)
@@ -383,6 +387,22 @@ mod tests {
             capabilities: capabilities_for(Codename::Phoenix).unwrap(),
         };
         (transport, hw)
+    }
+
+    #[test]
+    fn set_apu_marks_the_limit_without_marking_an_interleaved_time_setting() {
+        let (transport, mut hw) = mock_phoenix_ctx();
+        hw.driver.has_pm_table = false;
+        let req = ApuSetRequest {
+            stapm_time_s: Some(120),
+            fast_w: Some(50),
+            ..ApuSetRequest::default()
+        };
+        let applied = set_apu(&transport, &hw, &req, false, false).unwrap();
+
+        assert_eq!(applied.len(), 2);
+        assert!(!applied[0].readback_unavailable);
+        assert!(applied[1].readback_unavailable);
     }
 
     #[test]

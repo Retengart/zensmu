@@ -34,6 +34,7 @@ pub(crate) fn push_dual_op(
         args,
         current: None,
         target,
+        readback_unavailable: false,
     });
     exec_ops.push(ExecOp::Dual(op, args));
 }
@@ -60,17 +61,27 @@ pub(crate) fn execute_ops(
     Ok(())
 }
 
+type MissingPmFields = Vec<&'static str>;
+
 /// Verify all requested PM-table limits against observed hardware telemetry.
 ///
 /// Checks every requested field rather than short-circuiting on the first
 /// clamped limit so callers receive the complete list of board/BIOS caps in
 /// [`Error::HardwareClamped`]. Non-finite readings or observed values exceeding
-/// the requested target still return [`Error::VerificationFailed`].
-pub(crate) fn verify_pm_limits(checks: &[(&str, Option<u32>, Option<f32>, &str)]) -> Result<()> {
+/// the requested target still return [`Error::VerificationFailed`]. Returns fields
+/// absent from the sample so callers can distinguish those from verified limits.
+pub(crate) fn verify_pm_limits(
+    checks: &[(&'static str, Option<u32>, Option<f32>, &str)],
+) -> Result<MissingPmFields> {
     let mut clamped = Vec::new();
+    let mut missing = Vec::new();
 
     for &(field, requested, observed, unit) in checks {
-        let (Some(exp), Some(act)) = (requested, observed) else {
+        let Some(exp) = requested else {
+            continue;
+        };
+        let Some(act) = observed else {
+            missing.push(field);
             continue;
         };
         if !act.is_finite() {
@@ -110,7 +121,19 @@ pub(crate) fn verify_pm_limits(checks: &[(&str, Option<u32>, Option<f32>, &str)]
         return Err(Error::HardwareClamped { summary, clamped });
     }
 
-    Ok(())
+    Ok(missing)
+}
+
+pub(crate) fn mark_missing_readback(
+    planned: &mut [PlannedOp],
+    pm_ops: &[(usize, &'static str)],
+    missing: Option<MissingPmFields>,
+) {
+    for &(index, field) in pm_ops {
+        planned[index].readback_unavailable = missing
+            .as_ref()
+            .is_none_or(|fields| fields.contains(&field));
+    }
 }
 
 /// Backoff delays (ms) when polling the PM table after a PBO/APU limit write.
@@ -123,13 +146,14 @@ pub(crate) fn verify_pm_limits(checks: &[(&str, Option<u32>, Option<f32>, &str)]
 const PM_VERIFY_RETRY_DELAYS_MS: &[u64] = &[10, 20, 30, 50, 80];
 
 /// Verify newly written PM-table limits, retrying failed or stale reads.
+/// `None` means the table is unavailable or unsupported.
 pub(crate) fn verify_pm_limits_with_retry<F>(
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
     mut check_snapshot: F,
-) -> Result<()>
+) -> Result<Option<MissingPmFields>>
 where
-    F: FnMut(&pm_table::TelemetrySnapshot) -> Result<()>,
+    F: FnMut(&pm_table::TelemetrySnapshot) -> Result<MissingPmFields>,
 {
     verify_pm_limits_with_delays(
         transport,
@@ -144,23 +168,23 @@ fn verify_pm_limits_with_delays<F>(
     hw: &HardwareContext,
     retry_delays_ms: &[u64],
     check_snapshot: &mut F,
-) -> Result<()>
+) -> Result<Option<MissingPmFields>>
 where
-    F: FnMut(&pm_table::TelemetrySnapshot) -> Result<()>,
+    F: FnMut(&pm_table::TelemetrySnapshot) -> Result<MissingPmFields>,
 {
     if !hw.driver.has_pm_table {
-        return Ok(());
+        return Ok(None);
     }
     if hw
         .driver
         .pm_table_version
         .is_some_and(|version| !pm_table::has_layout(hw.codename, version))
     {
-        return Ok(());
+        return Ok(None);
     }
     let max_size = crate::hw::identity::max_safe_pm_table_size_for(&hw.driver.drv_version);
     if hw.driver.pm_table_size.is_some_and(|sz| sz > max_size) {
-        return Ok(());
+        return Ok(None);
     }
 
     let mut read_error = None;
@@ -175,7 +199,7 @@ where
             Err(Error::UnsupportedPmTable { version, .. })
                 if !pm_table::has_layout(hw.codename, version) =>
             {
-                return Ok(());
+                return Ok(None);
             }
             Err(
                 Error::UnsupportedCapability {
@@ -183,14 +207,14 @@ where
                     ..
                 }
                 | Error::PmTableTooLarge { .. },
-            ) => return Ok(()),
+            ) => return Ok(None),
             Err(err) => {
                 read_error = Some(err);
                 continue;
             }
         };
         match check_snapshot(&telem) {
-            Ok(()) => return Ok(()),
+            Ok(missing) => return Ok(Some(missing)),
             Err(err @ (Error::VerificationFailed { .. } | Error::HardwareClamped { .. })) => {
                 mismatch = Some(err);
             }
@@ -309,7 +333,7 @@ mod tests {
         verify_pm_limits_with_delays(&transport, &hw, &[0], &mut |telem| {
             assert_eq!(telem.ppt_limit_w, Some(150.0));
             verified = true;
-            Ok(())
+            Ok(Vec::new())
         })
         .unwrap();
 
@@ -381,7 +405,7 @@ mod tests {
         verify_pm_limits_with_delays(&transport, &hw, &[0], &mut |telem| {
             assert_eq!(telem.ppt_limit_w, Some(150.0));
             verified = true;
-            Ok(())
+            Ok(Vec::new())
         })
         .unwrap();
 
