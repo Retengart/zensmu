@@ -1,6 +1,7 @@
 //! Curve Optimizer, Curve Shaper, PBO, and APU tuning command handlers.
 
-use super::mutation::execute_mutation;
+use super::limit_rollback::LimitScope;
+use super::mutation::{execute_limit_mutation, execute_mutation};
 use super::{parse_confirm_secs, probe_hw, state_dir, CliOutcome};
 use crate::commands::{ApuAction, Cli, CoAction, PboAction, ShaperAction};
 use crate::output::{
@@ -300,9 +301,15 @@ pub(super) fn cmd_pbo(
                 ));
             }
 
-            execute_mutation(cli, transport, &hw, "pbo set", confirm_secs, |dry_run| {
-                pbo::set_pbo(transport, &hw, &req, cli.allow_extreme, dry_run)
-            })
+            execute_limit_mutation(
+                cli,
+                transport,
+                &hw,
+                "pbo set",
+                confirm_secs,
+                LimitScope::pbo(&req),
+                |dry_run| pbo::set_pbo(transport, &hw, &req, cli.allow_extreme, dry_run),
+            )
         }
         PboAction::Reset => {
             let confirm_secs = parse_confirm_secs(cli)?;
@@ -342,9 +349,15 @@ pub(super) fn cmd_pbo(
                 ));
             }
 
-            execute_mutation(cli, transport, &hw, "pbo reset", confirm_secs, |dry_run| {
-                pbo::set_pbo(transport, &hw, &req, true, dry_run)
-            })
+            execute_limit_mutation(
+                cli,
+                transport,
+                &hw,
+                "pbo reset",
+                confirm_secs,
+                LimitScope::pbo(&req),
+                |dry_run| pbo::set_pbo(transport, &hw, &req, true, dry_run),
+            )
         }
     }
 }
@@ -404,9 +417,15 @@ pub(super) fn cmd_apu(
                 ));
             }
 
-            execute_mutation(cli, transport, &hw, "apu set", confirm_secs, |dry_run| {
-                apu::set_apu(transport, &hw, &req, cli.allow_extreme, dry_run)
-            })
+            execute_limit_mutation(
+                cli,
+                transport,
+                &hw,
+                "apu set",
+                confirm_secs,
+                LimitScope::apu(&req),
+                |dry_run| apu::set_apu(transport, &hw, &req, cli.allow_extreme, dry_run),
+            )
         }
     }
 }

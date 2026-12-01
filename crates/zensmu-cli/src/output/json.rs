@@ -41,6 +41,7 @@ pub fn error_kind(err: &Error) -> &'static str {
         Error::ProfileTargetMismatch { .. } => "profile_target_mismatch",
         Error::Io { .. } => "io",
         Error::Serde(_) => "serde",
+        Error::LimitApplyFailed { source, .. } => error_kind(source),
     }
 }
 
