@@ -122,8 +122,7 @@ pub(crate) fn verify_pm_limits(checks: &[(&str, Option<u32>, Option<f32>, &str)]
 /// `VerificationFailed` / `HardwareClamped` failures on stale snapshots.
 const PM_VERIFY_RETRY_DELAYS_MS: &[u64] = &[10, 20, 30, 50, 80];
 
-/// Verify newly written PM-table limits, polling briefly if an immediate read
-/// still reflects the pre-write cached PM table snapshot.
+/// Verify newly written PM-table limits, retrying failed or stale reads.
 pub(crate) fn verify_pm_limits_with_retry<F>(
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
@@ -149,32 +148,44 @@ fn verify_pm_limits_with_delays<F>(
 where
     F: FnMut(&pm_table::TelemetrySnapshot) -> Result<()>,
 {
-    let Ok(telem) = pm_table::read_telemetry(transport, hw) else {
-        return Ok(());
-    };
-    let mut last_err = match check_snapshot(&telem) {
-        Ok(()) => return Ok(()),
-        Err(err @ (Error::VerificationFailed { .. } | Error::HardwareClamped { .. })) => err,
-        Err(err) => return Err(err),
-    };
+    let mut read_error = None;
+    let mut mismatch = None;
 
-    for &delay_ms in retry_delays_ms {
+    for delay_ms in std::iter::once(0).chain(retry_delays_ms.iter().copied()) {
         if delay_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         }
-        let Ok(telem) = pm_table::read_telemetry(transport, hw) else {
-            continue;
+        let telem = match pm_table::read_telemetry(transport, hw) {
+            Ok(telem) => telem,
+            Err(Error::UnsupportedPmTable { version, .. })
+                if !pm_table::has_layout(hw.codename, version) =>
+            {
+                return Ok(());
+            }
+            Err(Error::UnsupportedCapability {
+                capability: "pm_table" | "pm_table_version",
+                ..
+            }) => return Ok(()),
+            Err(err) => {
+                read_error = Some(err);
+                continue;
+            }
         };
         match check_snapshot(&telem) {
             Ok(()) => return Ok(()),
             Err(err @ (Error::VerificationFailed { .. } | Error::HardwareClamped { .. })) => {
-                last_err = err;
+                mismatch = Some(err);
             }
             Err(err) => return Err(err),
         }
     }
 
-    Err(last_err)
+    if let Some(err) = mismatch {
+        return Err(err);
+    }
+    Err(Error::VerificationUnavailable {
+        source: Box::new(read_error.expect("at least one PM table read was attempted")),
+    })
 }
 
 #[cfg(test)]
@@ -188,9 +199,24 @@ mod tests {
 
     struct StalePmTableTransport {
         reads: AtomicUsize,
+        failed_reads: usize,
+        short_reads: usize,
         stale_reads: usize,
         stale_ppt_w: f32,
         fresh_ppt_w: f32,
+    }
+
+    impl Default for StalePmTableTransport {
+        fn default() -> Self {
+            Self {
+                reads: AtomicUsize::new(0),
+                failed_reads: 0,
+                short_reads: 0,
+                stale_reads: 0,
+                stale_ppt_w: 88.0,
+                fresh_ppt_w: 150.0,
+            }
+        }
     }
 
     impl SmuTransport for StalePmTableTransport {
@@ -209,6 +235,12 @@ mod tests {
 
         fn read_pm_table(&self) -> Result<Vec<u8>> {
             let n = self.reads.fetch_add(1, Ordering::SeqCst);
+            if n < self.failed_reads {
+                return Err(Error::Io {
+                    path: "pm_table".into(),
+                    source: std::io::Error::other("PM table transfer failed"),
+                });
+            }
             let ppt = if n < self.stale_reads {
                 self.stale_ppt_w
             } else {
@@ -216,6 +248,9 @@ mod tests {
             };
             let mut raw = vec![0u8; 0x8F0];
             raw[0x000..0x004].copy_from_slice(&ppt.to_le_bytes());
+            if n < self.short_reads {
+                raw.truncate(4);
+            }
             Ok(raw)
         }
 
@@ -245,14 +280,110 @@ mod tests {
     }
 
     #[test]
+    fn verify_pm_limits_retries_failed_reads_before_checking_the_limit() {
+        let transport = StalePmTableTransport {
+            failed_reads: 1,
+            ..Default::default()
+        };
+        let hw = vermeer_hw(&transport);
+        let mut verified = false;
+
+        verify_pm_limits_with_delays(&transport, &hw, &[0], &mut |telem| {
+            assert_eq!(telem.ppt_limit_w, Some(150.0));
+            verified = true;
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(verified, "a read error must not count as verification");
+        assert_eq!(transport.reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn verify_pm_limits_reports_when_every_read_fails() {
+        let transport = StalePmTableTransport {
+            failed_reads: 3,
+            ..Default::default()
+        };
+        let hw = vermeer_hw(&transport);
+
+        let err = verify_pm_limits_with_delays(&transport, &hw, &[0, 0], &mut |_| {
+            unreachable!("no sample was read")
+        })
+        .unwrap_err();
+
+        assert!(
+            matches!(err, Error::VerificationUnavailable { ref source } if matches!(**source, Error::Io { .. })),
+            "{err}"
+        );
+        assert_eq!(transport.reads.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn verify_pm_limits_keeps_unknown_pm_layouts_optional() {
+        let transport = StalePmTableTransport::default();
+        let mut hw = vermeer_hw(&transport);
+        hw.driver.pm_table_version = Some(0xFFFF);
+
+        verify_pm_limits_with_delays(&transport, &hw, &[0], &mut |_| {
+            unreachable!("unknown layouts cannot be checked")
+        })
+        .unwrap();
+
+        assert_eq!(transport.reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn verify_pm_limits_retries_truncated_reads_of_known_layouts() {
+        let transport = StalePmTableTransport {
+            short_reads: 1,
+            ..Default::default()
+        };
+        let hw = vermeer_hw(&transport);
+        let mut verified = false;
+
+        verify_pm_limits_with_delays(&transport, &hw, &[0], &mut |telem| {
+            assert_eq!(telem.ppt_limit_w, Some(150.0));
+            verified = true;
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(verified, "a truncated table must not count as verification");
+        assert_eq!(transport.reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn verify_pm_limits_reports_truncated_unversioned_tables() {
+        let transport = StalePmTableTransport {
+            short_reads: 2,
+            ..Default::default()
+        };
+        let mut hw = vermeer_hw(&transport);
+        hw.codename = Codename::RavenRidge2;
+        hw.driver.pm_table_version = None;
+        hw.driver.pm_table_size = Some(pm_table::RAVEN_PICASSO_FIXED_TABLE_SIZE);
+
+        let err = verify_pm_limits_with_delays(&transport, &hw, &[0], &mut |_| {
+            unreachable!("no complete sample was read")
+        })
+        .unwrap_err();
+
+        assert!(
+            matches!(err, Error::VerificationUnavailable { .. }),
+            "{err}"
+        );
+        assert_eq!(transport.reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
     fn verify_pm_limits_retries_stale_cached_snapshot_until_settled() {
         // Reproduces boot-time race on Vermeer: first 2 PM reads return stale 1000 W
         // before SMU/ryzen_smu refreshes the DRAM table to the newly written 150 W.
         let transport = StalePmTableTransport {
-            reads: AtomicUsize::new(0),
             stale_reads: 2,
             stale_ppt_w: 1000.0,
-            fresh_ppt_w: 150.0,
+            ..Default::default()
         };
         let hw = vermeer_hw(&transport);
 
@@ -268,10 +399,8 @@ mod tests {
         // Raising PPT from 88 W -> 150 W: first read still shows 88 W (looks clamped),
         // second read shows settled 150 W.
         let transport = StalePmTableTransport {
-            reads: AtomicUsize::new(0),
             stale_reads: 1,
-            stale_ppt_w: 88.0,
-            fresh_ppt_w: 150.0,
+            ..Default::default()
         };
         let hw = vermeer_hw(&transport);
 
@@ -285,10 +414,9 @@ mod tests {
     #[test]
     fn verify_pm_limits_returns_error_when_mismatch_persists() {
         let transport = StalePmTableTransport {
-            reads: AtomicUsize::new(0),
             stale_reads: 99,
             stale_ppt_w: 1000.0,
-            fresh_ppt_w: 150.0,
+            ..Default::default()
         };
         let hw = vermeer_hw(&transport);
 
