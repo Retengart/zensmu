@@ -387,6 +387,17 @@ pub fn resolve_active_core_masks(
 
 /// Read current Curve Optimizer margins for all physical cores (and iGPU if available).
 pub fn get_co(transport: &dyn SmuTransport, hw: &HardwareContext) -> Result<CoSnapshot> {
+    let mut health = MailboxHealthCache::default();
+    let cores = get_cpu_co(transport, hw, &mut health)?;
+    let igpu = get_igpu_co(transport, hw, &mut health)?;
+    Ok(CoSnapshot { cores, igpu })
+}
+
+pub(crate) fn get_cpu_co(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    health: &mut MailboxHealthCache,
+) -> Result<Vec<CoreCoMargin>> {
     let get_op = hw
         .capabilities
         .get_co_per_core
@@ -395,24 +406,28 @@ pub fn get_co(transport: &dyn SmuTransport, hw: &HardwareContext) -> Result<CoSn
             codename: hw.codename.display_name().to_string(),
         })?;
 
-    check_mailbox_health(transport, hw, get_op.mailbox)?;
+    health.ensure_healthy(transport, hw, get_op.mailbox)?;
 
-    let cores = read_co_cores_resolved(transport, hw, get_op)?
+    Ok(read_co_cores_resolved(transport, hw, get_op)?
         .into_iter()
         .map(|(core, _mask)| core)
-        .collect();
+        .collect())
+}
 
-    let igpu = if let Some(igpu_op) = hw.capabilities.get_igpu_co {
-        match send_verified(transport, hw, igpu_op, [0; 6]) {
-            Ok(out) => Some(decode_psm_margin(out[0])),
-            Err(err) if is_mailbox_fallback_err(&err) => None,
-            Err(err) => return Err(err),
-        }
-    } else {
-        None
+pub(crate) fn get_igpu_co(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    health: &mut MailboxHealthCache,
+) -> Result<Option<i16>> {
+    let Some(igpu_op) = hw.capabilities.get_igpu_co else {
+        return Ok(None);
     };
 
-    Ok(CoSnapshot { cores, igpu })
+    match health.execute_single(transport, hw, igpu_op, [0; 6]) {
+        Ok(out) => Ok(Some(decode_psm_margin(out[0]))),
+        Err(err) if is_mailbox_fallback_err(&err) => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 /// Build a validated [`PlannedOp`] for setting an all-core Curve Optimizer margin.
