@@ -463,9 +463,11 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
             // - 0x030/0x034 are zeroed; TDC/SoC TDC/Tctl/APU Skin shift +0x08 vs 0x0065_0005:
             //   0x038/0x03C VDD TDC (cross-checked with SVI3 block 0x2BC*0x2C4=0x2C8),
             //   0x040/0x044 SoC TDC (cross-checked with SVI3 block 0x2D0*0x2D8=0x2DC),
-            //   0x048/0x04C Tctl (matches MP1 0x5F TjMax=95°C & k10temp Tctl=45.2°C),
-            //   0x050/0x054 APU skin / secondary thermal, 0x2D0 VDDCR_SOC.
-            // - Live clock offsets (FCLK/UCLK/MCLK) stay `None` until confirmed by a dump > 0x2E8.
+            //   0x048/0x04C Tctl (matches MP1 0x5F TjMax=95°C & k10temp Tctl=46.6°C),
+            //   0x050/0x054 APU skin / secondary thermal.
+            // - Voltages: 0x2D0 VDDCR_SOC (0.945 V), 0x2E4 VDDCR_MISC (1.100 V, 0x2E4*0x2EC=0x2F0=0x0A8).
+            // - Clocks (shifted +0x18 from 0x0065_0005, matching DPM table shift at 0x244..0x2A0):
+            //   0x4E0 FCLK, 0x4E4 UCLK, 0x4E8 MCLK (verified 1:2 DDR5-5600 ratio).
             0x0065_0008 => Some(PmTableLayout {
                 min_size: 0xD54,
                 stapm_limit_w: Some(0x000),
@@ -484,7 +486,11 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
                 tctl_value_c: Some(0x04C),
                 apu_skin_temp_limit_c: Some(0x050),
                 apu_skin_temp_value_c: Some(0x054),
+                fclk_mhz: Some(0x4E0),
+                uclk_mhz: Some(0x4E4),
+                mclk_mhz: Some(0x4E8),
                 vddcr_soc_v: Some(0x2D0),
+                vddcr_misc_v: Some(0x2E4),
                 ..PmTableLayout::default()
             }),
             _ => None,

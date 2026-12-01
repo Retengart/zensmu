@@ -239,6 +239,10 @@ fn decodes_zen5_x3d_dual_ccd_and_strix_halo_pm_tables() {
     write_f32(&mut krackan, 0x050, 95.0);
     write_f32(&mut krackan, 0x054, 45.052);
     write_f32(&mut krackan, 0x2D0, 0.945);
+    write_f32(&mut krackan, 0x2E4, 1.100);
+    write_f32(&mut krackan, 0x4E0, 1185.322);
+    write_f32(&mut krackan, 0x4E4, 1116.79);
+    write_f32(&mut krackan, 0x4E8, 2233.58);
     let snap_kp = decode_pm_table(Codename::StrixPoint, 0x0065_0008, &krackan).unwrap();
     assert_eq!(snap_kp.stapm_limit_w, Some(35.0));
     assert_eq!(snap_kp.stapm_value_w, Some(9.355));
@@ -255,7 +259,10 @@ fn decodes_zen5_x3d_dual_ccd_and_strix_halo_pm_tables() {
     assert_eq!(snap_kp.apu_skin_temp_limit_c, Some(95.0));
     assert_eq!(snap_kp.apu_skin_temp_value_c, Some(45.052));
     assert_eq!(snap_kp.vddcr_soc_v, Some(0.945));
-    assert_eq!(snap_kp.fclk_mhz, None);
+    assert_eq!(snap_kp.vddcr_misc_v, Some(1.100));
+    assert_eq!(snap_kp.fclk_mhz, Some(1185.322));
+    assert_eq!(snap_kp.uclk_mhz, Some(1116.79));
+    assert_eq!(snap_kp.mclk_mhz, Some(2233.58));
 
     // Strix Halo 1-CCD 0x0064_010C (min 0xDC0 bytes) + truncated buffer refusal
     assert!(matches!(
