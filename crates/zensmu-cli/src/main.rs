@@ -84,7 +84,7 @@ fn maybe_prompt_and_setup_driver(cli: &Cli) -> bool {
     let desc = if status.bundled_dkms_available {
         "Build & install `ryzen_smu` via DKMS from bundled sources now (auto-installs headers/dkms if needed)?"
     } else {
-        "Build & install `ryzen_smu` via DKMS from upstream amkillam/ryzen_smu now (auto-installs headers/dkms if needed)?"
+        "Build & install `ryzen_smu` via DKMS from brauliobo/ryzen_smu now (auto-installs headers/dkms if needed)?"
     };
     if !prompt_yes_no(desc, true) {
         return false;

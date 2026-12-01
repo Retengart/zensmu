@@ -6,7 +6,7 @@
 //! - Unprivileged `zensmu driver status`, `zensmu doctor` diagnostics, and GUI banners.
 //! - Privileged `sudo zensmu driver load` (`modprobe ryzen_smu` + autoload config).
 //! - Privileged `sudo zensmu driver install` (first-class DKMS build from bundled sources
-//!   or upstream `amkillam/ryzen_smu`, auto-installing missing DKMS/header prerequisites,
+//!   or `brauliobo/ryzen_smu`, auto-installing missing DKMS/header prerequisites,
 //!   or optional standalone `.deb`/`.rpm` package download — all with `--dry-run`).
 //! - Privileged `sudo zensmu driver uninstall` (clean unload + DKMS removal).
 
@@ -40,9 +40,10 @@ pub use lockdown::{
 pub use package::{parse_sha256_for_filename, select_release_assets};
 pub use status::{driver_remediation_hint, format_driver_remediation_hint, inspect_driver_status};
 
-/// Upstream `ryzen_smu` DKMS source repository (maintained fork with Zen 4/5 & modern kernel fixes).
-pub const RYZEN_SMU_UPSTREAM_REPO: &str = "https://github.com/amkillam/ryzen_smu";
-pub const RYZEN_SMU_UPSTREAM_GIT: &str = "https://github.com/amkillam/ryzen_smu.git";
+/// Maintained `ryzen_smu` DKMS fork (`brauliobo/ryzen_smu`, v0.2.0+: Zen 5 / Krackan / Gorgon /
+/// Fire Range / Shimada Peak, mailbox safety & `bin_attribute` PM table, clang kernel support).
+pub const RYZEN_SMU_UPSTREAM_REPO: &str = "https://github.com/brauliobo/ryzen_smu";
+pub const RYZEN_SMU_UPSTREAM_GIT: &str = "https://github.com/brauliobo/ryzen_smu.git";
 pub const RYZEN_SMU_CHECKSUMS_ASSET: &str = "ryzen-smu-dkms.SHA256SUMS.txt";
 
 /// Bundled `ryzen_smu` DKMS source directory shipped by `zensmu` packages.
@@ -151,14 +152,14 @@ impl fmt::Display for DistroFamily {
 #[serde(rename_all = "lowercase")]
 pub enum DriverInstallMethod {
     /// Standard recommendation: build and register `ryzen_smu` via DKMS (prefers bundled
-    /// `/usr/share/zensmu/ryzen_smu-dkms` sources, falls back to upstream `amkillam/ryzen_smu`,
+    /// `/usr/share/zensmu/ryzen_smu-dkms` sources, falls back to `brauliobo/ryzen_smu`,
     /// and auto-installs missing DKMS / kernel-header prerequisites).
     #[default]
     Auto,
     /// First-class DKMS build from bundled `/usr/share/zensmu/ryzen_smu-dkms` sources
-    /// (falling back to upstream `amkillam/ryzen_smu` when bundled sources are absent).
+    /// (falling back to `brauliobo/ryzen_smu` when bundled sources are absent).
     Dkms,
-    /// Clone fresh upstream `amkillam/ryzen_smu` HEAD and build/register via DKMS.
+    /// Clone fresh `brauliobo/ryzen_smu` HEAD and build/register via DKMS.
     Source,
     /// Download and install the standalone `ryzen-smu-dkms` `.deb` or `.rpm` from GitHub Releases.
     Package,

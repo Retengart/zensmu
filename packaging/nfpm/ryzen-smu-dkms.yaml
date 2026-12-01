@@ -8,9 +8,9 @@ priority: optional
 maintainer: "Braulio Oliveira <brauliobo@gmail.com>"
 description: |
   DKMS kernel module for AMD Ryzen SMU (/sys/kernel/ryzen_smu_drv),
-  packaged from upstream https://github.com/amkillam/ryzen_smu for use with zensmu.
+  packaged from https://github.com/brauliobo/ryzen_smu for use with zensmu.
 vendor: zensmu
-homepage: https://github.com/amkillam/ryzen_smu
+homepage: https://github.com/brauliobo/ryzen_smu
 license: GPL-2.0-only
 
 overrides:

@@ -98,6 +98,7 @@ dkms status -m ryzen_smu -v "${SMU_VER}" 2>/dev/null | grep -q "ryzen_smu" || \
 
 if dkms build -m ryzen_smu -v "${SMU_VER}" && dkms install -m ryzen_smu -v "${SMU_VER}" --force; then
     if command -v modprobe >/dev/null 2>&1; then
+        modprobe -r ryzen_smu >/dev/null 2>&1 || true
         if ! modprobe ryzen_smu >/dev/null 2>&1; then
             echo "zensmu: built & installed ryzen_smu/${SMU_VER} via DKMS, but 'modprobe ryzen_smu' did not load (check Secure Boot / MOK signing with 'zensmu driver status')." >&2
         fi

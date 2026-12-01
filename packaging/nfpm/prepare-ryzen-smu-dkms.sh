@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Clone upstream amkillam/ryzen_smu and prepare DKMS source + package staging files
+# Clone brauliobo/ryzen_smu and prepare DKMS source + package staging files
 # for both the bundled zensmu DKMS tree (/usr/share/zensmu/ryzen_smu-dkms) and the
 # standalone packaging/nfpm/ryzen-smu-dkms.yaml package.
 # Outputs RYZEN_SMU_VERSION to stdout (and GITHUB_OUTPUT when running under GitHub Actions).
@@ -12,10 +12,12 @@ cd "${ROOT_DIR}"
 rm -rf build/ryzen_smu_git build/ryzen_smu_src
 mkdir -p build/ryzen_smu_src dist
 
-git clone https://github.com/amkillam/ryzen_smu.git build/ryzen_smu_git
+git clone https://github.com/brauliobo/ryzen_smu.git build/ryzen_smu_git
+BASE_VER="$(awk -F':=' '/^VERSION[[:space:]]*:=/{gsub(/[[:space:]]/, "", $2); print $2; exit}' build/ryzen_smu_git/Makefile)"
+BASE_VER="${BASE_VER:-0.2.0}"
 REV="$(git -C build/ryzen_smu_git rev-list --count HEAD)"
 SHA="$(git -C build/ryzen_smu_git rev-parse --short=7 HEAD)"
-SMU_VER="0.1.7.r${REV}.g${SHA}"
+SMU_VER="${BASE_VER}.r${REV}.g${SHA}"
 
 cp build/ryzen_smu_git/drv.c \
    build/ryzen_smu_git/smu.c \
@@ -52,7 +54,8 @@ if command -v dkms >/dev/null 2>&1; then
     dkms install -m ryzen_smu -v "\${VER}" --force || true
   fi
 fi
-if [ ! -d /sys/kernel/ryzen_smu_drv ] && command -v modprobe >/dev/null 2>&1; then
+if command -v modprobe >/dev/null 2>&1; then
+  modprobe -r ryzen_smu >/dev/null 2>&1 || true
   modprobe ryzen_smu >/dev/null 2>&1 || true
 fi
 EOF

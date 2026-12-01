@@ -124,6 +124,8 @@ pub fn verify_codename_against_cpuid(codename: Codename, cpuid: &CpuidInfo) -> R
         Codename::StrixPoint => Some((0x1A, &[0x24, 0x60])),
         // Strix Halo (0x70)
         Codename::StrixHalo => Some((0x1A, &[0x70])),
+        // Shimada Peak (Threadripper 9000 / PRO 9000WX, 0x08)
+        Codename::ShimadaPeak => Some((0x1A, &[0x08])),
 
         Codename::Undefined => None,
     };
@@ -184,6 +186,34 @@ pub fn detect_hardware(
 pub fn driver_has_false_ok_bug(drv_version: &str) -> bool {
     let trimmed = drv_version.trim();
     matches!(trimmed, "0.1.5" | "0.1.6" | "0.1.7")
+}
+
+/// Detect whether the installed `ryzen_smu` exposes `pm_table` as a multi-page
+/// `bin_attribute` (`>= 0.2.0`, e.g. `brauliobo/ryzen_smu`), avoiding the legacy
+/// 4096-byte sysfs text-attribute `PAGE_SIZE` overflow.
+pub fn driver_supports_large_pm_table(drv_version: &str) -> bool {
+    let mut parts = drv_version
+        .trim()
+        .split(['.', '-', '+'])
+        .filter_map(|s| s.parse::<u32>().ok());
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    let minor = parts.next().unwrap_or(0);
+    major > 0 || minor >= 2
+}
+
+/// Safe upper bound on PM table sysfs reads for the running `ryzen_smu` version.
+///
+/// Legacy `0.1.x` drivers use a single-page sysfs text attribute (`4096` bytes max);
+/// `0.2.0+` (`brauliobo/ryzen_smu`) serves `pm_table` via a chunked `bin_attribute`
+/// supporting tables up to `0x2D74` bytes (capped at `16384` bytes here).
+pub fn max_safe_pm_table_size_for(drv_version: &str) -> usize {
+    if driver_supports_large_pm_table(drv_version) {
+        crate::ops::pm_table::MAX_SAFE_PM_TABLE_SIZE_BIN
+    } else {
+        crate::ops::pm_table::MAX_SAFE_PM_TABLE_SIZE
+    }
 }
 
 #[cfg(test)]
@@ -256,6 +286,18 @@ mod tests {
             stepping: 0,
         };
         assert!(verify_codename_against_cpuid(Codename::StrixHalo, &strix_halo_395).is_ok());
+        // Zen 5 Shimada Peak (Threadripper 9000 / PRO 9000WX, 0x08)
+        assert!(verify_codename_against_cpuid(Codename::ShimadaPeak, &mk(0x1A, 0x08)).is_ok());
+        assert!(verify_codename_against_cpuid(Codename::ShimadaPeak, &mk(0x1A, 0x44)).is_err());
+
+        // Driver version feature checks
+        assert!(driver_has_false_ok_bug("0.1.7"));
+        assert!(!driver_has_false_ok_bug("0.2.0"));
+        assert!(!driver_supports_large_pm_table("0.1.7"));
+        assert!(driver_supports_large_pm_table("0.2.0"));
+        assert!(driver_supports_large_pm_table("0.2.0.r204.g3cf6597"));
+        assert_eq!(max_safe_pm_table_size_for("0.1.7"), 4096);
+        assert_eq!(max_safe_pm_table_size_for("0.2.0"), 16384);
 
         // Cross-model mismatch within family 0x1A is rejected
         assert!(verify_codename_against_cpuid(Codename::GraniteRidge, &mk(0x1A, 0x24)).is_err());

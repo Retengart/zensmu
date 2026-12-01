@@ -10,7 +10,7 @@ use crate::hw::profiles::capabilities_for;
 use crate::hw::topology::CpuTopology;
 use crate::ops::co::{self, HEALTH_CHECK_ARG, HEALTH_CHECK_EXPECTED};
 use crate::ops::pbo;
-use crate::ops::pm_table::{self, MAX_SAFE_PM_TABLE_SIZE};
+use crate::ops::pm_table;
 use crate::ops::shaper;
 use crate::transport::SmuTransport;
 use crate::types::Codename;
@@ -79,6 +79,7 @@ pub(super) fn collect_debug_report_inner(
     let mut raw_pm_table_floats = Vec::new();
 
     if let Some(ref drv) = driver {
+        let max_pm_size = crate::hw::identity::max_safe_pm_table_size_for(&drv.drv_version);
         if !drv.has_pm_table {
             telemetry_error = Some(
                 Error::UnsupportedCapability {
@@ -89,12 +90,12 @@ pub(super) fn collect_debug_report_inner(
                 }
                 .to_string(),
             );
-        } else if let Some(sz) = drv.pm_table_size.filter(|&s| s > MAX_SAFE_PM_TABLE_SIZE) {
+        } else if let Some(sz) = drv.pm_table_size.filter(|&s| s > max_pm_size) {
             telemetry_error = Some(Error::PmTableTooLarge { size: sz }.to_string());
         } else {
             match transport.read_pm_table() {
                 Ok(raw) => {
-                    if raw.len() > MAX_SAFE_PM_TABLE_SIZE {
+                    if raw.len() > max_pm_size {
                         telemetry_error =
                             Some(Error::PmTableTooLarge { size: raw.len() }.to_string());
                     } else {
@@ -111,7 +112,12 @@ pub(super) fn collect_debug_report_inner(
                                 .or(drv.pm_table_version),
                         ) {
                             (Some(cn), Some(ver)) => {
-                                match pm_table::decode_pm_table(cn, ver, &raw) {
+                                match pm_table::decode_pm_table_with_limit(
+                                    cn,
+                                    ver,
+                                    &raw,
+                                    max_pm_size,
+                                ) {
                                     Ok(snap) => telemetry = Some(snap),
                                     Err(err) => telemetry_error = Some(err.to_string()),
                                 }

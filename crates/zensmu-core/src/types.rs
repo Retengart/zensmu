@@ -32,6 +32,7 @@ pub enum Codename {
     HawkPoint = 24,
     StormPeak = 25,
     StrixHalo = 26,
+    ShimadaPeak = 27,
 }
 
 impl Codename {
@@ -64,6 +65,7 @@ impl Codename {
             24 => Some(Self::HawkPoint),
             25 => Some(Self::StormPeak),
             26 => Some(Self::StrixHalo),
+            27 => Some(Self::ShimadaPeak),
             _ => None,
         }
     }
@@ -97,6 +99,7 @@ impl Codename {
             Self::HawkPoint => "hawk-point",
             Self::StormPeak => "storm-peak",
             Self::StrixHalo => "strix-halo",
+            Self::ShimadaPeak => "shimada-peak",
         }
     }
 
@@ -129,6 +132,7 @@ impl Codename {
             Self::HawkPoint => "Hawk Point (Zen 4 APU)",
             Self::StormPeak => "Storm Peak (Zen 4 TR)",
             Self::StrixHalo => "Strix Halo (Zen 5 APU)",
+            Self::ShimadaPeak => "Shimada Peak (Zen 5 TR)",
         }
     }
 
@@ -161,13 +165,14 @@ impl Codename {
                 | Self::GraniteRidge
                 | Self::StrixPoint
                 | Self::StrixHalo
+                | Self::ShimadaPeak
         )
     }
 
     pub fn is_zen5(self) -> bool {
         matches!(
             self,
-            Self::GraniteRidge | Self::StrixPoint | Self::StrixHalo
+            Self::GraniteRidge | Self::StrixPoint | Self::StrixHalo | Self::ShimadaPeak
         )
     }
 }

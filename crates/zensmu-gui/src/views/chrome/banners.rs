@@ -118,7 +118,7 @@ pub fn render_banners(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
                             let install_hover = if bundled_dkms {
                                 "Build & install ryzen_smu via DKMS from bundled sources (auto-installs kernel headers/dkms if needed)"
                             } else {
-                                "Clone upstream amkillam/ryzen_smu, build & install via DKMS (auto-installs kernel headers/dkms if needed)"
+                                "Clone brauliobo/ryzen_smu, build & install via DKMS (auto-installs kernel headers/dkms if needed)"
                             };
                             if ui
                                 .add_enabled(

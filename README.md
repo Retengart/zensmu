@@ -7,7 +7,7 @@
 
 **Safety-first Rust CLI, live TUI (`zensmu top`), and unprivileged desktop GUI (`zensmu-gui`) for AMD Ryzen SMU control and telemetry on Linux.**
 
-Uses the standard [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) DKMS kernel module (`/sys/kernel/ryzen_smu_drv`) — no custom kernel required.
+Uses the maintained [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS kernel module (`/sys/kernel/ryzen_smu_drv`, v0.2.0+ hard fork of `ryzen_smu` with Zen 5 / Krackan / Gorgon / Fire Range / Shimada Peak, mailbox safety & Clang kernel fixes) — no custom kernel required.
 
 > [!WARNING]
 > **Disclaimer:** Modifying CPU voltage, power, and thermal limits via SMU carries inherent risk of system instability, data loss, voided warranty, or hardware damage — use at your own risk.

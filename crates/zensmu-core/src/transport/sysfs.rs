@@ -236,13 +236,14 @@ impl SmuTransport for SysfsTransport {
     fn read_pm_table(&self) -> Result<Vec<u8>> {
         self.ensure_loaded()?;
         let info = self.read_info()?;
+        let max_size = crate::hw::identity::max_safe_pm_table_size_for(&info.drv_version);
         if let Some(sz) = info.pm_table_size {
-            if sz > MAX_SAFE_PM_TABLE_SIZE {
+            if sz > max_size {
                 return Err(Error::PmTableTooLarge { size: sz });
             }
         }
         let raw = self.read_bytes("pm_table")?;
-        if raw.len() > MAX_SAFE_PM_TABLE_SIZE {
+        if raw.len() > max_size {
             return Err(Error::PmTableTooLarge { size: raw.len() });
         }
         Ok(raw)

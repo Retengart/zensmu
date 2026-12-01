@@ -349,12 +349,56 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
             })
         }
         Codename::StrixPoint => match version {
-            // Spec-implemented for Strix Point / Krackan Point (0xD54 bytes) — community report welcome.
+            // Strix Point (0x005D_0008..=0x005D_000B, 0xD54 B) — cross-referenced against
+            // RyzenAdj/lib/api.c (`0x000..=0x01C` power limits, `0x030/0x034` VDD TDC,
+            // `0x038/0x03C` SoC TDC, `0x040/0x044` Tctl, `0x058/0x05C` APU skin,
+            // `0x068/0x06C` dGPU skin, `0x4E0`/`0x4E4`/`0x4EC` clocks).
             0x005D_0008..=0x005D_000B => Some(PmTableLayout {
+                min_size: 0xD54,
+                stapm_limit_w: Some(0x000),
+                stapm_value_w: Some(0x004),
+                ppt_limit_w: Some(0x008),
+                ppt_value_w: Some(0x00C),
+                slow_limit_w: Some(0x010),
+                slow_value_w: Some(0x014),
+                apu_slow_limit_w: Some(0x018),
+                apu_slow_value_w: Some(0x01C),
+                tdc_limit_a: Some(0x030),
+                tdc_value_a: Some(0x034),
+                tdc_soc_limit_a: Some(0x038),
+                tdc_soc_value_a: Some(0x03C),
+                tctl_limit_c: Some(0x040),
+                tctl_value_c: Some(0x044),
+                apu_skin_temp_limit_c: Some(0x058),
+                apu_skin_temp_value_c: Some(0x05C),
+                dgpu_skin_temp_limit_c: Some(0x068),
+                dgpu_skin_temp_value_c: Some(0x06C),
                 fclk_mhz: Some(0x4E0),
                 uclk_mhz: Some(0x4E4),
                 mclk_mhz: Some(0x4EC),
-                ..apu_std_header(0xD54)
+                ..PmTableLayout::default()
+            }),
+            // Krackan / Gorgon Point (0x0065_0005 / 0x0065_0007 / 0x0065_0008, 0xD54 B;
+            // e.g. Ryzen AI 7 350 & Ryzen AI 7 450GE #10, exposed by brauliobo/ryzen_smu >= 0.2.0).
+            // Header offsets (`0x000..=0x044`) match RyzenAdj `0x00650005`; unverified skin/clock
+            // offsets stay `None` until confirmed by a live raw float dump.
+            0x0065_0005 | 0x0065_0007 | 0x0065_0008 => Some(PmTableLayout {
+                min_size: 0xD54,
+                stapm_limit_w: Some(0x000),
+                stapm_value_w: Some(0x004),
+                ppt_limit_w: Some(0x008),
+                ppt_value_w: Some(0x00C),
+                slow_limit_w: Some(0x010),
+                slow_value_w: Some(0x014),
+                apu_slow_limit_w: Some(0x018),
+                apu_slow_value_w: Some(0x01C),
+                tdc_limit_a: Some(0x030),
+                tdc_value_a: Some(0x034),
+                tdc_soc_limit_a: Some(0x038),
+                tdc_soc_value_a: Some(0x03C),
+                tctl_limit_c: Some(0x040),
+                tctl_value_c: Some(0x044),
+                ..PmTableLayout::default()
             }),
             _ => None,
         },

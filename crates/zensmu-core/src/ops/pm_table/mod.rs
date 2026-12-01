@@ -17,8 +17,12 @@ mod tests;
 
 use layouts::layout_for;
 
-/// Safe upper bound on PM table sysfs reads (`PAGE_SIZE` on x86_64 Linux).
+/// Safe upper bound on PM table sysfs reads for legacy `ryzen_smu 0.1.x` text attributes (`PAGE_SIZE`).
 pub const MAX_SAFE_PM_TABLE_SIZE: usize = 4096;
+
+/// Safe upper bound on chunked `bin_attribute` PM table reads for `brauliobo/ryzen_smu >= 0.2.0`
+/// (driver `PM_TABLE_MAX_SIZE = 0x2D74` = 11,636 bytes for 16-CCD Shimada Peak).
+pub const MAX_SAFE_PM_TABLE_SIZE_BIN: usize = 16_384;
 
 /// Fixed dual-table byte size (`0x608` primary + `0xA4` secondary = `0x6AC` = 1708 bytes)
 /// exposed by `ryzen_smu` for Raven Ridge / Raven Ridge 2 / Picasso without requiring
@@ -137,13 +141,25 @@ fn read_f32_sane(raw: &[u8], offset: Option<usize>, min: f32, max: f32) -> Optio
     }
 }
 
-/// Decode a raw PM table buffer using the strict `(codename, version)` allowlist.
+/// Decode a raw PM table buffer using the strict `(codename, version)` allowlist
+/// and the legacy 4096-byte `PAGE_SIZE` cap.
 ///
 /// Refuses unknown versions with [`Error::UnsupportedPmTable`] and buffers
 /// larger than 4096 bytes with [`Error::PmTableTooLarge`]. Non-finite or
 /// physically absurd floats are filtered to `None`.
 pub fn decode_pm_table(codename: Codename, version: u32, raw: &[u8]) -> Result<TelemetrySnapshot> {
-    if raw.len() > MAX_SAFE_PM_TABLE_SIZE {
+    decode_pm_table_with_limit(codename, version, raw, MAX_SAFE_PM_TABLE_SIZE)
+}
+
+/// Decode a raw PM table buffer with an explicit driver-aware maximum byte limit
+/// (`4096` for legacy `ryzen_smu 0.1.x`, `16384` for `brauliobo/ryzen_smu >= 0.2.0`).
+pub fn decode_pm_table_with_limit(
+    codename: Codename,
+    version: u32,
+    raw: &[u8],
+    max_size: usize,
+) -> Result<TelemetrySnapshot> {
+    if raw.len() > max_size {
         return Err(Error::PmTableTooLarge { size: raw.len() });
     }
 
@@ -209,8 +225,9 @@ pub fn read_telemetry(
             codename: hw.codename.display_name().to_string(),
         });
     }
+    let max_size = crate::hw::identity::max_safe_pm_table_size_for(&hw.driver.drv_version);
     if let Some(sz) = hw.driver.pm_table_size {
-        if sz > MAX_SAFE_PM_TABLE_SIZE {
+        if sz > max_size {
             return Err(Error::PmTableTooLarge { size: sz });
         }
     }
@@ -233,21 +250,22 @@ pub fn read_telemetry(
             capability: "pm_table_version",
             codename: hw.codename.display_name().to_string(),
         })?;
-    decode_pm_table(hw.codename, version, &raw)
+    decode_pm_table_with_limit(hw.codename, version, &raw, max_size)
 }
 
 /// Dump raw PM table bytes to `out_path` (for offline reverse-engineering / bug reports).
 ///
-/// Refuses tables exceeding [`MAX_SAFE_PM_TABLE_SIZE`] (4096 bytes) before writing.
+/// Refuses tables exceeding the driver's safe sysfs limit before writing.
 pub fn dump_raw_pm_table(transport: &dyn SmuTransport, out_path: &Path) -> Result<usize> {
     let info = transport.read_info()?;
+    let max_size = crate::hw::identity::max_safe_pm_table_size_for(&info.drv_version);
     if let Some(sz) = info.pm_table_size {
-        if sz > MAX_SAFE_PM_TABLE_SIZE {
+        if sz > max_size {
             return Err(Error::PmTableTooLarge { size: sz });
         }
     }
     let raw = transport.read_pm_table()?;
-    if raw.len() > MAX_SAFE_PM_TABLE_SIZE {
+    if raw.len() > max_size {
         return Err(Error::PmTableTooLarge { size: raw.len() });
     }
     std::fs::write(out_path, &raw).map_err(|source| map_io_err(out_path, source))?;

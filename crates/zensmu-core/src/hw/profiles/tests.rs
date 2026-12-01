@@ -257,4 +257,13 @@ fn strix_point_and_strix_halo_profiles_match_zen5_apu_spec() {
     assert!(sh.set_curve_shaper.is_none());
     assert!(sh.set_stapm_limit.is_some());
     assert!(sh.set_apu_skin_temp.is_some());
+
+    // Shimada Peak (Threadripper 9000 / PRO 9000WX, RSMU-only on brauliobo/ryzen_smu >= 0.2.0)
+    let sm = capabilities_for(Codename::ShimadaPeak).unwrap();
+    assert!(!sm.is_family_17h);
+    assert_eq!(sm.rsp_addrs.rsmu_rsp, Some(0x03B1_0970));
+    assert_eq!(sm.rsp_addrs.mp1_rsp, None);
+    assert_eq!(sm.test_message_rsmu, Some(OpcodeSpec::rsmu(0x01)));
+    assert_eq!(sm.test_message_mp1, None);
+    assert!(sm.set_co_per_core.is_none());
 }

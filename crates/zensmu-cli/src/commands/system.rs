@@ -6,11 +6,11 @@ use zensmu_core::driver::DriverInstallMethod;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum DriverMethodArg {
-    /// Standard recommendation: build and install ryzen_smu via DKMS (bundled sources or upstream amkillam/ryzen_smu, auto-installing headers/dkms)
+    /// Standard recommendation: build and install ryzen_smu via DKMS (bundled sources or brauliobo/ryzen_smu, auto-installing headers/dkms)
     Auto,
-    /// First-class DKMS build from bundled /usr/share/zensmu/ryzen_smu-dkms (falling back to upstream amkillam/ryzen_smu)
+    /// First-class DKMS build from bundled /usr/share/zensmu/ryzen_smu-dkms (falling back to brauliobo/ryzen_smu)
     Dkms,
-    /// Clone fresh upstream amkillam/ryzen_smu HEAD and build via DKMS
+    /// Clone fresh brauliobo/ryzen_smu HEAD and build via DKMS
     Source,
     /// Download and install standalone ryzen-smu-dkms .deb or .rpm from GitHub Releases
     Package,

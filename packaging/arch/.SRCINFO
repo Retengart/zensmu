@@ -22,7 +22,7 @@ pkgbase = zensmu-git
 	conflicts = zensmu
 	conflicts = zensmu-bin
 	source = zensmu-git::git+https://github.com/brauliobo/zensmu.git
-	source = ryzen_smu::git+https://github.com/amkillam/ryzen_smu.git
+	source = ryzen_smu::git+https://github.com/brauliobo/ryzen_smu.git
 	sha256sums = SKIP
 	sha256sums = SKIP
 

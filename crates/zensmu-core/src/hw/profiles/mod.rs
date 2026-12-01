@@ -185,6 +185,7 @@ impl CpuCapabilities {
 pub fn capabilities_for(codename: Codename) -> Option<CpuCapabilities> {
     match codename {
         Codename::GraniteRidge => Some(zen5_desktop(codename)),
+        Codename::ShimadaPeak => Some(zen5_shimada_peak(codename)),
         Codename::Raphael | Codename::StormPeak => Some(zen4_desktop(codename)),
         Codename::Vermeer | Codename::Chagall => Some(zen3_desktop(codename)),
         Codename::Matisse | Codename::CastlePeak => Some(zen2_desktop(codename)),
@@ -700,6 +701,64 @@ fn apu1_strix(codename: Codename) -> CpuCapabilities {
 /// shares the verified Zen 5 APU capability set with [`apu1_strix`].
 fn apu1_strix_halo(codename: Codename) -> CpuCapabilities {
     apu1_strix(codename)
+}
+
+/// Zen 5 HEDT: Shimada Peak (Threadripper 9000 / PRO 9000WX, sTR5, family `0x1A` model `0x08`).
+///
+/// Supported by `brauliobo/ryzen_smu >= 0.2.0` (`codename_id = 27`, RSMU RSP `0x03B1_0970`,
+/// MP1 mailbox unavailable). Write opcodes remain `None` until hardware-verified via community
+/// reports (`zensmu report --raw-pm-table --open`).
+fn zen5_shimada_peak(codename: Codename) -> CpuCapabilities {
+    CpuCapabilities {
+        codename,
+        is_family_17h: false,
+        rsp_addrs: MailboxRspAddrs {
+            rsmu_rsp: Some(0x03B1_0970),
+            mp1_rsp: None,
+        },
+        co_bounds: None,
+        test_message_rsmu: Some(OpcodeSpec::rsmu(0x01)),
+        test_message_mp1: None,
+        get_co_per_core: None,
+        set_co_per_core: None,
+        set_co_all_cores: None,
+        get_igpu_co: None,
+        set_igpu_co: None,
+        get_curve_shaper: None,
+        set_curve_shaper: None,
+        set_ppt: None,
+        set_tdc: None,
+        set_edc: None,
+        set_tctl: None,
+        get_pbo_scalar: None,
+        set_pbo_scalar: None,
+        set_pbo_en: None,
+        get_fmax: None,
+        set_fmax: None,
+        get_is_overclockable: None,
+        get_expo_active: None,
+        get_ln2_mode: None,
+        get_perf_data: None,
+        get_fused_ppt: None,
+        get_fused_slow: None,
+        get_fused_fast: None,
+        get_fused_apu_slow: None,
+        get_fused_vdd_tdc: None,
+        get_fused_edc: None,
+        get_fused_soc_tdc: None,
+        get_sustained_power_thm: None,
+        set_stapm_limit: None,
+        set_stapm_time: None,
+        set_slow_limit: None,
+        set_slow_time: None,
+        set_apu_slow_limit: None,
+        set_tdc_soc: None,
+        set_edc_soc: None,
+        set_apu_skin_temp: None,
+        set_dgpu_skin_temp: None,
+        set_max_performance: None,
+        set_power_saving: None,
+    }
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use zensmu_core::hw::identity::{
     HardwareContext,
 };
 use zensmu_core::ops::co::check_mailbox_health;
-use zensmu_core::ops::pm_table::{self, MAX_SAFE_PM_TABLE_SIZE};
+use zensmu_core::ops::pm_table;
 use zensmu_core::safety::guard::BootLoopGuard;
 use zensmu_core::transport::{DriverSysfsInfo, SmuTransport};
 use zensmu_core::types::{Codename, Mailbox};
@@ -428,18 +428,16 @@ fn check_pm_table(transport: &dyn SmuTransport, hw_opt: Option<&HardwareContext>
             None,
         );
     }
-    if let Some(sz) = hw
-        .driver
-        .pm_table_size
-        .filter(|&s| s > MAX_SAFE_PM_TABLE_SIZE)
-    {
+    let max_pm_size = zensmu_core::hw::identity::max_safe_pm_table_size_for(&hw.driver.drv_version);
+    if let Some(sz) = hw.driver.pm_table_size.filter(|&s| s > max_pm_size) {
         return DoctorCheck::fail(
             ID,
             NAME,
             format!(
-                "pm_table_size ({sz} bytes) exceeds safe Linux sysfs PAGE_SIZE limit ({MAX_SAFE_PM_TABLE_SIZE} bytes)"
+                "pm_table_size ({sz} bytes) exceeds safe Linux sysfs limit ({max_pm_size} bytes) for ryzen_smu {}",
+                hw.driver.drv_version
             ),
-            Some("zensmu refuses oversized PM table reads to avoid kernel sysfs buffer bugs"),
+            Some("Upgrade to brauliobo/ryzen_smu >= 0.2.0 (`sudo zensmu driver install --force`) for chunked >4096 B PM tables"),
         );
     }
 

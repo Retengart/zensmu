@@ -324,7 +324,7 @@ pub fn format_driver_status(status: &DriverStatus) -> String {
         if status.bundled_dkms_available {
             "available (/usr/share/zensmu/ryzen_smu-dkms)"
         } else {
-            "not bundled (will clone upstream amkillam/ryzen_smu)"
+            "not bundled (will clone brauliobo/ryzen_smu)"
         }
     );
     let _ = writeln!(
