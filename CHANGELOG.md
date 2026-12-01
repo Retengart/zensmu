@@ -1,0 +1,82 @@
+# Changelog
+
+All notable changes to **zensmu** are documented in this file.
+
+## [v0.7.0] - 2026-11-30
+- Switched bundled DKMS driver, `zensmu driver install`, and packaging to our maintained [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) `v0.2.0` fork (fixes mailbox retry-wrap, `smu.c:213` false-OK, Clang/LLVM kernel builds, Lucienne/Renoir SMU version handling, and adds chunked `bin_attribute` PM tables up to `0x2D74` bytes).
+- Added Krackan / Gorgon Point PM table support (`0x00650005`, `0x00650007`, `0x00650008` — e.g. Ryzen AI 7 450GE, #10) and aligned Strix Point (`0x005D0008`–`0x005D000B`) offsets.
+- Added Shimada Peak (Threadripper 9000 / PRO 9000WX) codename recognition, Fire Range / Cezanne PM table driver coverage, and `CODENAME_RAVENRIDGE2` `pm_table_version` support (#9).
+- Enabled driver-aware `>4096 B` PM table reads for `ryzen_smu >= 0.2.0` while keeping the `4096 B` safety guard for legacy `0.1.x` drivers.
+- Live-reload `ryzen_smu` automatically on `zensmu`-managed DKMS package upgrades without requiring a reboot.
+
+## [v0.6.2] - 2026-11-30
+- Fixed AM4 Ryzen 3000G (`Raven Ridge 2` / Picasso, e.g. Ryzen 5 PRO 3400G) CPU identity check and added 1708-byte (`0x6AC`) PM table decoding for STAPM, PPT, TDC, EDC, and Tctl limit (#9).
+- Disabled bogus `RSMU 0xAF` per-core Curve Optimizer readback on Zen 5 APUs (`StrixPoint` / Krackan Point, #10) and aligned CO writes with the verified `MP1`-first path.
+
+## [v0.6.1] - 2026-11-30
+- Full GUI (`760×520` minimum window) and TUI (`60×18` to wide terminals) responsiveness overhaul across all tabs, grids, plots, and scrollable modals with zero clipping or text overlap.
+
+## [v0.6.0] - 2026-11-30
+- Redesigned `zensmu-gui` sidebar as a resizable, scrollable panel (fixes SYSTEM card ordering and overlap on high-core CPUs like 9950X3D, #7) and replaced missing font glyphs with vector indicators.
+- Added GUI Undervolt Sweep view with Markdown export, `Ctrl+1..5` / `Ctrl+P` shortcuts, and saved GUI preferences (`~/.config/zensmu/gui.toml`).
+- Added `[5:Test & Sweep]` tab in `zensmu top` for full Core-Cycler & Undervolt Sweep TUI parity.
+
+## [v0.5.0] - 2026-11-29
+- Added `zensmu sweep` automated fail-fast Curve Optimizer undervolt sweep with builtin/custom workloads, automatic rollback on error, and Markdown comparison table output.
+
+## [v0.4.1] - 2026-11-29
+- Added brief worker-pin warmup before initial frequency sampling in `zensmu test` / `bench`.
+- Marked Ryzen 9 9950X3D (2-CCD Granite Ridge `0x00620205`, #6) and Rembrandt (`0x00450005`, #5) as hardware-verified.
+
+## [v0.4.0] - 2026-11-28
+- Made bundled DKMS package upgrades idempotent (skip redundant rebuilds when the same driver version is already installed).
+- Consolidated shared core, CLI, and GUI helpers and diagnostic messages.
+
+## [v0.3.5] - 2026-11-28
+- Improved diagnostics when CPU or BIOS locks Curve Optimizer overclocking, surfacing a clear hint instead of a generic SMU rejection error (#4).
+
+## [v0.3.4] - 2026-11-28
+- Added PM-table settle retries for stale readbacks and fixed Cezanne/APU thermal & mailbox fallbacks (#4).
+- Verified Cezanne `0x00400005` PM table telemetry on Ryzen 7 5800H (#4).
+
+## [v0.3.3] - 2026-11-28
+- Fixed Raphael PM table EDC offsets and verified `0x00540004` on Ryzen 9 7950X3D (#3).
+- Fixed CPPC preferred-core ranking decoding (`GetPerfData` as `(ccd, local_core)`).
+
+## [v0.3.2] - 2026-11-27
+- Added AMD Ryzen AI Max+ 395 (Strix Halo) PM table `0x0064020C` support and verified Zen 5 APU Curve Optimizer write opcodes (#1, #2).
+
+## [v0.3.1] - 2026-11-27
+- Added first-class bundled `ryzen_smu` DKMS build/install/uninstall hooks across `.deb`, `.rpm`, tarball, and Arch packages (auto-skipping externally installed drivers).
+
+## [v0.3.0] - 2026-11-26
+- Added per-core Curve Optimizer stability tester (`zensmu test`), unprivileged Prometheus exporter (`zensmu export`), desktop launcher/icon, man page, and Secure Boot / lockdown diagnostics.
+- Published APT & RPM repositories, Fedora COPR spec, and full hardware support matrix.
+
+## [v0.2.1] - 2026-11-26
+- Added built-in `zensmu driver` tooling (`status`, `load`, `install`, `uninstall`), interactive first-run driver setup prompts, and standalone `ryzen-smu-dkms` `.deb`/`.rpm` release packages.
+
+## [v0.2.0] - 2026-11-26
+- Added telemetry recording (`CSV`, `JSONL`, Phoronix Test Suite + `systemd` user service), board-cap clamp detection UX, factory TDP/TjMax reporting, and privacy-safe `zensmu report` GitHub issue generator.
+- Added automated CI multi-distro release packaging (`.tar.gz`, `.deb`, `.rpm`, `.pkg.tar.zst`).
+
+## [v0.1.1] - 2026-11-26
+- Initial public release: safety-first Rust CLI (`zensmu`), live TUI (`zensmu top`), and unprivileged desktop GUI (`zensmu-gui` with `pkexec` elevation).
+- Supports Curve Optimizer (per-core, all-core, iGPU), Zen 5 15-point Curve Shaper, PBO & APU DPTC limits, harvested-core discovery, SMN RSP false-OK defense, snapshots/rollback, boot/resume `systemd` persistence, and WCAG 2.1 AA validated dark UI.
+
+[v0.7.0]: https://github.com/brauliobo/zensmu/compare/v0.6.2...v0.7.0
+[v0.6.2]: https://github.com/brauliobo/zensmu/compare/v0.6.1...v0.6.2
+[v0.6.1]: https://github.com/brauliobo/zensmu/compare/v0.6.0...v0.6.1
+[v0.6.0]: https://github.com/brauliobo/zensmu/compare/v0.5.0...v0.6.0
+[v0.5.0]: https://github.com/brauliobo/zensmu/compare/v0.4.1...v0.5.0
+[v0.4.1]: https://github.com/brauliobo/zensmu/compare/v0.4.0...v0.4.1
+[v0.4.0]: https://github.com/brauliobo/zensmu/compare/v0.3.5...v0.4.0
+[v0.3.5]: https://github.com/brauliobo/zensmu/compare/v0.3.4...v0.3.5
+[v0.3.4]: https://github.com/brauliobo/zensmu/compare/v0.3.3...v0.3.4
+[v0.3.3]: https://github.com/brauliobo/zensmu/compare/v0.3.2...v0.3.3
+[v0.3.2]: https://github.com/brauliobo/zensmu/compare/v0.3.1...v0.3.2
+[v0.3.1]: https://github.com/brauliobo/zensmu/compare/v0.3.0...v0.3.1
+[v0.3.0]: https://github.com/brauliobo/zensmu/compare/v0.2.1...v0.3.0
+[v0.2.1]: https://github.com/brauliobo/zensmu/compare/v0.2.0...v0.2.1
+[v0.2.0]: https://github.com/brauliobo/zensmu/compare/v0.1.1...v0.2.0
+[v0.1.1]: https://github.com/brauliobo/zensmu/releases/tag/v0.1.1

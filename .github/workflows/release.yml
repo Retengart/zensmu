@@ -161,8 +161,23 @@ jobs:
             "dist/zensmu-${VERSION}-1-x86_64.pkg.tar.zst"
             "dist/SHA256SUMS.txt"
           )
+          NOTES_FILE="dist/release-notes.md"
+          awk -v tag="[${TAG}]" '
+            index($0, "## " tag) == 1 { found=1; next }
+            found && /^## \[/ { exit }
+            found && /^\[v[0-9]/ { exit }
+            found { print }
+          ' CHANGELOG.md > "${NOTES_FILE}" || true
+
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${FILES[@]}" --clobber
+            if [ -s "${NOTES_FILE}" ]; then
+              gh release edit "${TAG}" --notes-file "${NOTES_FILE}"
+            fi
+          elif [ -s "${NOTES_FILE}" ]; then
+            gh release create "${TAG}" "${FILES[@]}" \
+              --title "zensmu ${TAG}" \
+              --notes-file "${NOTES_FILE}"
           else
             gh release create "${TAG}" "${FILES[@]}" \
               --title "zensmu ${TAG}" \
