@@ -143,6 +143,14 @@ pub enum Error {
         actual: String,
     },
 
+    #[error(
+        "SMU accepted the write, but the PM table could not be read to verify the result: {source}"
+    )]
+    VerificationUnavailable {
+        #[source]
+        source: Box<Error>,
+    },
+
     #[error("motherboard/BIOS firmware clamped {summary} (SMU accepted the command but capped the limit at the board VRM/BIOS ceiling; check BIOS PBO Limits)")]
     HardwareClamped {
         summary: String,

@@ -31,6 +31,7 @@ pub fn error_kind(err: &Error) -> &'static str {
         Error::OverclockingLocked { .. } => "overclocking_locked",
         Error::MailboxUnhealthy { .. } => "mailbox_unhealthy",
         Error::VerificationFailed { .. } => "verification_failed",
+        Error::VerificationUnavailable { .. } => "verification_unavailable",
         Error::HardwareClamped { .. } => "hardware_clamped",
         Error::OutOfBounds { .. } => "out_of_bounds",
         Error::ExtremeValueBlocked { .. } => "extreme_value_blocked",

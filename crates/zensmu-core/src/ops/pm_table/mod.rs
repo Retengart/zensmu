@@ -17,6 +17,10 @@ mod tests;
 
 use layouts::layout_for;
 
+pub(super) fn has_layout(codename: Codename, version: u32) -> bool {
+    layout_for(codename, version).is_some()
+}
+
 /// Safe upper bound on PM table sysfs reads for legacy `ryzen_smu 0.1.x` text attributes (`PAGE_SIZE`).
 pub const MAX_SAFE_PM_TABLE_SIZE: usize = 4096;
 
@@ -245,6 +249,19 @@ pub fn read_telemetry(
     }
 
     let raw = transport.read_pm_table()?;
+    if let Some(expected) = hw.driver.pm_table_size.filter(|&expected| {
+        hw.driver.pm_table_version.is_none()
+            && resolve_table_version(hw.codename, None, expected).is_some()
+            && raw.len() < expected
+    }) {
+        return Err(Error::Io {
+            path: "pm_table".into(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                format!("expected {expected} bytes, got {}", raw.len()),
+            ),
+        });
+    }
     let version = resolve_table_version(hw.codename, hw.driver.pm_table_version, raw.len())
         .ok_or_else(|| Error::UnsupportedCapability {
             capability: "pm_table_version",
