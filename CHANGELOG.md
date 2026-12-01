@@ -2,6 +2,11 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.7.3] - 2026-12-01
+- Scaled Zen 2 (`Matisse`) and Zen 3 (`Vermeer`) PM-table EDC current by average core C0 residency (floored at TDC), fixing artificially high idle EDC readings while preserving full-load accuracy (#11).
+- Automatically rolled back partially applied PBO/APU limits when a TUI apply fails partway through, keeping staged edits intact for retry and preserving learned board caps (#14).
+- Surfaced per-operation unavailable PM-table readback status (`readback_unavailable`) across CLI text/JSON output, timed confirmation prompts, TUI flash banners, and GUI toasts when a limit write is accepted by the SMU without PM-table readback (#15).
+
 ## [v0.7.2] - 2026-12-01
 - Retried transient PM-table read and short-read errors during post-write limit verification, surfacing `verification_unavailable` when no sample can be read while keeping unsupported or oversized layouts optional (#12).
 - Automatically rolled back changed PBO/APU limits when a CLI `pbo set`, `pbo reset`, `apu set`, or `profile apply` fails partway through, continuing across individual restore failures and reporting rollback status alongside the original error (#13).
