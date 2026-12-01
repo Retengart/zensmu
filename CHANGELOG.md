@@ -2,6 +2,11 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.7.8] - 2026-12-01
+- Hardened `--confirm-within` timed rollback: validate restorable baselines upfront before writing, refuse incomplete topology or non-readback targets cleanly, restore only affected settings with per-core `continue_on_error`, support low-TDP (5–9 W) APU Fast PPT recovery, and verify restored state via settled snapshots (#19).
+- Hardened `ryzen_smu` DKMS upgrades across `zensmu driver install` and Arch/DEB/RPM package hooks: build new candidates before replacing the active module, roll back to the previous DKMS version for the running kernel on activation failure, prune stale unused `zensmu`-managed versions only after activation succeeds (keeping versions installed on other kernels), parse both DKMS 2.8 and 3.x status formats, and retain freshly installed modules + autoload config under UEFI Secure Boot when `modprobe` awaits MOK enrollment (#19).
+- Required `ryzen-smu-dkms.SHA256SUMS.txt` checksum verification for standalone `.deb`/`.rpm` driver package installs and restricted driver staging directories to `0700` (#19).
+
 ## [v0.7.7] - 2026-12-01
 - Captured CPU and iGPU Curve Optimizer margins independently so snapshots, rollbacks, and profile exports preserve iGPU CO on Strix Point / Strix Halo even when per-core CPU CO readback is unavailable, while keeping CPU CO intact if optional iGPU readback fails (#18).
 - Retried multi-page PM-table sysfs reads from offset 0 on `EAGAIN` (`WouldBlock`) to match [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) `v0.2.2` per-open snapshot generation tracking (#18, `ryzen_smu#1`).
