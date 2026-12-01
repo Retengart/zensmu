@@ -2,6 +2,10 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.7.2] - 2026-12-01
+- Retried transient PM-table read and short-read errors during post-write limit verification, surfacing `verification_unavailable` when no sample can be read while keeping unsupported or oversized layouts optional (#12).
+- Automatically rolled back changed PBO/APU limits when a CLI `pbo set`, `pbo reset`, `apu set`, or `profile apply` fails partway through, continuing across individual restore failures and reporting rollback status alongside the original error (#13).
+
 ## [v0.7.1] - 2026-11-30
 - Bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) `v0.2.1`, fixing a Zen 5 (`Granite Ridge`) PM table probe race (`0xFD` `CmdRejectedPrereq`) that could disable `pm_table` during live DKMS module reload on upgrade until a manual `rmmod`/`modprobe`.
 - Generalized `0xFD` PM table transfer backoff retries to all supported CPUs and lowered optional SMU probe rejections from `pr_warn` to `pr_debug` to keep `dmesg` clean.
