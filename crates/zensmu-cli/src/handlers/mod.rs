@@ -2,7 +2,7 @@
 
 mod bench;
 mod info;
-mod limit_rollback;
+pub(crate) mod limit_rollback;
 mod monitoring;
 mod mutation;
 mod persist;

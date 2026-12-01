@@ -8,7 +8,7 @@ use zensmu_core::session;
 use zensmu_core::transport::SmuTransport;
 
 #[derive(Default)]
-pub(super) struct LimitScope {
+pub(crate) struct LimitScope {
     pbo: PboProfile,
     apu: ApuProfile,
     other_settings: bool,
@@ -56,14 +56,34 @@ impl LimitScope {
         }
     }
 
-    pub(super) fn recover(
+    pub(crate) fn record_pbo(&mut self, req: Option<&PboSetRequest>) {
+        if let Some(req) = req {
+            self.pbo = Self::pbo(req).pbo;
+        }
+    }
+
+    pub(crate) fn record_apu(&mut self, req: Option<&ApuSetRequest>) {
+        if let Some(req) = req {
+            self.apu = Self::apu(req).apu;
+        }
+    }
+
+    pub(crate) fn record_curve_settings(&mut self, other_settings: bool) {
+        self.other_settings = other_settings;
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pbo == PboProfile::default() && self.apu == ApuProfile::default()
+    }
+
+    pub(crate) fn recover(
         &self,
         transport: &dyn SmuTransport,
         hw: &HardwareContext,
         before: &SmuStateSnapshot,
         source: Error,
     ) -> Error {
-        if self.pbo == PboProfile::default() && self.apu == ApuProfile::default() {
+        if self.is_empty() {
             return source;
         }
 
