@@ -181,6 +181,9 @@ fn sustained_power_and_thm_opcodes_match_platform_profiles() {
 
 #[test]
 fn strix_point_and_strix_halo_profiles_match_zen5_apu_spec() {
+    // Strix Point / Krackan Point (verified against Ryzen AI 7 450GE report, issue #10):
+    // RSMU 0xAF returns bogus 600 across all cores so get_co_per_core is disabled;
+    // CO writes prefer MP1 0x4C/0x4B with RSMU 0x5D/0x53 fallback.
     let sp = capabilities_for(Codename::StrixPoint).unwrap();
     assert!(!sp.is_family_17h);
     assert_eq!(sp.rsp_addrs.rsmu_rsp, Some(0x03B1_0A80));
@@ -193,14 +196,18 @@ fn strix_point_and_strix_halo_profiles_match_zen5_apu_spec() {
             soft_min: -35,
         })
     );
-    assert_eq!(sp.get_co_per_core, Some(OpcodeSpec::rsmu(0xAF)));
+    assert_eq!(sp.get_co_per_core, None);
     assert_eq!(
         sp.set_co_per_core,
-        Some(DualOpcode::rsmu_then_mp1(0x53, 0x4B))
+        Some(DualOpcode::mp1_then_rsmu(0x4B, 0x53))
     );
     assert_eq!(
         sp.set_co_all_cores,
-        Some(DualOpcode::rsmu_then_mp1(0x5D, 0x4C))
+        Some(DualOpcode::mp1_then_rsmu(0x4C, 0x5D))
+    );
+    assert_eq!(
+        sp.set_apu_slow_limit,
+        Some(DualOpcode::mp1_then_rsmu(0x23, 0x34))
     );
     assert_eq!(sp.get_igpu_co, Some(OpcodeSpec::rsmu(0x20)));
     assert_eq!(sp.set_igpu_co, Some(DualOpcode::rsmu_only(0x1F)));

@@ -236,6 +236,10 @@ impl MockTransport {
         self.lock_state().clamp_stapm_w = cap;
     }
 
+    pub fn set_pm_table(&self, bytes: Vec<u8>) {
+        self.lock_state().pm_table = bytes;
+    }
+
     pub fn history(&self) -> Vec<RecordedCommand> {
         self.lock_state().history.clone()
     }

@@ -94,7 +94,10 @@ pub fn verify_codename_against_cpuid(codename: Codename, cpuid: &CpuidInfo) -> R
         Codename::PinnacleRidge | Codename::Colfax => Some((0x17, &[0x08])),
         Codename::RavenRidge => Some((0x17, &[0x11])),
         Codename::Picasso => Some((0x17, &[0x18])),
-        Codename::RavenRidge2 | Codename::Dali => Some((0x17, &[0x20])),
+        // `ryzen_smu` classifies AM4 desktop Picasso (family 0x17 model 0x18, pkg_type == 2,
+        // e.g. Ryzen 5 PRO 3400G, GitHub issue #9) as `CODENAME_RAVENRIDGE2`.
+        Codename::RavenRidge2 => Some((0x17, &[0x18, 0x20])),
+        Codename::Dali => Some((0x17, &[0x20])),
         Codename::CastlePeak => Some((0x17, &[0x31])),
         Codename::Renoir => Some((0x17, &[0x60])),
         Codename::Lucienne => Some((0x17, &[0x68])),
@@ -215,8 +218,11 @@ mod tests {
         assert!(verify_codename_against_cpuid(Codename::Colfax, &mk(0x17, 0x08)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::RavenRidge, &mk(0x17, 0x11)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::Picasso, &mk(0x17, 0x18)).is_ok());
+        // Verified live on AMD Ryzen 5 PRO 3400G (GitHub issue #9: AM4 pkg_type=2 mapped to RavenRidge2)
+        assert!(verify_codename_against_cpuid(Codename::RavenRidge2, &mk(0x17, 0x18)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::RavenRidge2, &mk(0x17, 0x20)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::Dali, &mk(0x17, 0x20)).is_ok());
+        assert!(verify_codename_against_cpuid(Codename::Dali, &mk(0x17, 0x18)).is_err());
         assert!(verify_codename_against_cpuid(Codename::VanGogh, &mk(0x17, 0x90)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::VanGogh, &mk(0x17, 0x91)).is_ok());
 

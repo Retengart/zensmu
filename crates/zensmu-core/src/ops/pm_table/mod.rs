@@ -20,6 +20,39 @@ use layouts::layout_for;
 /// Safe upper bound on PM table sysfs reads (`PAGE_SIZE` on x86_64 Linux).
 pub const MAX_SAFE_PM_TABLE_SIZE: usize = 4096;
 
+/// Fixed dual-table byte size (`0x608` primary + `0xA4` secondary = `0x6AC` = 1708 bytes)
+/// exposed by `ryzen_smu` for Raven Ridge / Raven Ridge 2 / Picasso without requiring
+/// `pm_table_version` (e.g. AM4 Ryzen 5 PRO 3400G, GitHub issue #9).
+pub const RAVEN_PICASSO_FIXED_TABLE_SIZE: usize = 0x6AC;
+
+/// Synthetic PM table version sentinel for unversioned `0x6AC`-byte Raven/Picasso dumps.
+pub const RAVEN_PICASSO_UNVERSIONED: u32 = 0;
+
+/// Resolve the effective PM table version for `codename`.
+///
+/// Uses the driver's reported `pm_table_version` when present, and otherwise only
+/// accepts the exact `0x6AC`-byte fixed-size table exposed by `ryzen_smu` on
+/// Raven Ridge / Raven Ridge 2 / Picasso (where `CODENAME_RAVENRIDGE2` omits
+/// `pm_table_version` in sysfs).
+pub fn resolve_table_version(
+    codename: Codename,
+    reported_version: Option<u32>,
+    raw_len: usize,
+) -> Option<u32> {
+    if let Some(version) = reported_version {
+        return Some(version);
+    }
+    if matches!(
+        codename,
+        Codename::RavenRidge | Codename::RavenRidge2 | Codename::Picasso
+    ) && raw_len == RAVEN_PICASSO_FIXED_TABLE_SIZE
+    {
+        Some(RAVEN_PICASSO_UNVERSIONED)
+    } else {
+        None
+    }
+}
+
 /// Decoded telemetry snapshot from a verified PM table layout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TelemetrySnapshot {
@@ -176,21 +209,30 @@ pub fn read_telemetry(
             codename: hw.codename.display_name().to_string(),
         });
     }
-    let version = hw
-        .driver
-        .pm_table_version
-        .ok_or_else(|| Error::UnsupportedCapability {
-            capability: "pm_table_version",
-            codename: hw.codename.display_name().to_string(),
-        })?;
-
     if let Some(sz) = hw.driver.pm_table_size {
         if sz > MAX_SAFE_PM_TABLE_SIZE {
             return Err(Error::PmTableTooLarge { size: sz });
         }
     }
 
+    if hw.driver.pm_table_version.is_none()
+        && !matches!(
+            hw.codename,
+            Codename::RavenRidge | Codename::RavenRidge2 | Codename::Picasso
+        )
+    {
+        return Err(Error::UnsupportedCapability {
+            capability: "pm_table_version",
+            codename: hw.codename.display_name().to_string(),
+        });
+    }
+
     let raw = transport.read_pm_table()?;
+    let version = resolve_table_version(hw.codename, hw.driver.pm_table_version, raw.len())
+        .ok_or_else(|| Error::UnsupportedCapability {
+            capability: "pm_table_version",
+            codename: hw.codename.display_name().to_string(),
+        })?;
     decode_pm_table(hw.codename, version, &raw)
 }
 

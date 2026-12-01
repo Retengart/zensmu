@@ -401,21 +401,48 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
             _ => None,
         },
         Codename::RavenRidge | Codename::RavenRidge2 | Codename::Picasso | Codename::Dali => {
-            let (min_size, fclk, uclk, mclk, vsoc, vddp) = match version {
-                0x001E_0001 => (0x570, 0x460, 0x464, 0x468, 0x10C, 0x0F8),
-                0x001E_0002 => (0x580, 0x474, 0x478, 0x47C, 0x10C, 0x0F8),
-                0x001E_0003..=0x001E_0005 | 0x001E_000A | 0x001E_0101 => {
-                    (0x608, 0x298, 0x29C, 0x2A0, 0x104, 0x0F0)
+            // Verified live on AMD Ryzen 5 PRO 3400G (AM4 Picasso / `CODENAME_RAVENRIDGE2`,
+            // GitHub issue #9, `0x6AC` = 1708 bytes = `0x608` primary + `0xA4` secondary) and
+            // cross-referenced against `RyzenAdj/lib/api.c` (`0x001E_0001..=0x001E_0101`):
+            // - `0x000/0x004` STAPM, `0x008/0x00C` Fast PPT, `0x010/0x014` Slow PPT
+            // - `0x018/0x01C` VDD TDC, `0x020/0x024` SoC TDC
+            // - `0x028/0x02C` VDD EDC, `0x034/0x038` SoC EDC
+            // - `0x058` Tctl limit (95°C); `0x05C` temp value, clocks, and voltages are
+            //   left `None` because live #9 dumps show uncalibrated/non-matching values
+            //   (`0x05C = 4.08` vs `k10temp = 25.2°C`, `0x104 = 0.127V`).
+            let min_size = match version {
+                super::RAVEN_PICASSO_UNVERSIONED
+                    if matches!(
+                        codename,
+                        Codename::RavenRidge | Codename::RavenRidge2 | Codename::Picasso
+                    ) =>
+                {
+                    super::RAVEN_PICASSO_FIXED_TABLE_SIZE
                 }
+                0x001E_0001 => 0x568,
+                0x001E_0002 => 0x580,
+                0x001E_0003 => 0x578,
+                0x001E_0004 | 0x001E_0005 | 0x001E_000A | 0x001E_0101 => 0x608,
                 _ => return None,
             };
             Some(PmTableLayout {
-                fclk_mhz: Some(fclk),
-                uclk_mhz: Some(uclk),
-                mclk_mhz: Some(mclk),
-                vddcr_soc_v: Some(vsoc),
-                cldo_vddp_v: Some(vddp),
-                ..apu_std_header(min_size)
+                min_size,
+                stapm_limit_w: Some(0x000),
+                stapm_value_w: Some(0x004),
+                ppt_limit_w: Some(0x008),
+                ppt_value_w: Some(0x00C),
+                slow_limit_w: Some(0x010),
+                slow_value_w: Some(0x014),
+                tdc_limit_a: Some(0x018),
+                tdc_value_a: Some(0x01C),
+                tdc_soc_limit_a: Some(0x020),
+                tdc_soc_value_a: Some(0x024),
+                edc_limit_a: Some(0x028),
+                edc_value_a: Some(0x02C),
+                edc_soc_limit_a: Some(0x034),
+                edc_soc_value_a: Some(0x038),
+                tctl_limit_c: Some(0x058),
+                ..PmTableLayout::default()
             })
         }
         _ => None,

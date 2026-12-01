@@ -123,12 +123,18 @@ fn decodes_vermeer_and_phoenix_layouts() {
 
     let mut picasso = vec![0u8; 0x608];
     write_f32(&mut picasso, 0x000, 15.0);
-    write_f32(&mut picasso, 0x298, 1200.0);
-    write_f32(&mut picasso, 0x104, 0.92);
+    write_f32(&mut picasso, 0x008, 25.0);
+    write_f32(&mut picasso, 0x018, 30.0);
+    write_f32(&mut picasso, 0x028, 45.0);
+    write_f32(&mut picasso, 0x058, 95.0);
     let picsnap = decode_pm_table(Codename::Picasso, 0x001E_0004, &picasso).unwrap();
     assert_eq!(picsnap.stapm_limit_w, Some(15.0));
-    assert_eq!(picsnap.fclk_mhz, Some(1200.0));
-    assert_eq!(picsnap.vddcr_soc_v, Some(0.92));
+    assert_eq!(picsnap.ppt_limit_w, Some(25.0));
+    assert_eq!(picsnap.tdc_limit_a, Some(30.0));
+    assert_eq!(picsnap.edc_limit_a, Some(45.0));
+    assert_eq!(picsnap.tctl_limit_c, Some(95.0));
+    assert_eq!(picsnap.fclk_mhz, None);
+    assert_eq!(picsnap.vddcr_soc_v, None);
 
     let mut lucienne = vec![0u8; 0x8C8];
     write_f32(&mut lucienne, 0x008, 30.0);
@@ -539,6 +545,90 @@ fn decodes_granite_ridge_0x00620205_9950x3d_pm_table() {
     assert_eq!(snap.cldo_vddg_iod_v, Some(1.048));
     assert_eq!(snap.cldo_vddg_ccd_v, Some(1.048));
     assert_eq!(snap.cldo_vddp_v, Some(0.900));
+}
+
+#[test]
+fn decodes_raven_ridge2_0x6ac_3400g_unversioned_pm_table() {
+    // Synthetic 1708-byte (0x6AC) PM table populated with real float values
+    // captured from AMD Ryzen 5 PRO 3400G (GitHub issue #9, SMU 4.30.87.0,
+    // `ryzen_smu` codename RavenRidge2 with absent `pm_table_version` sysfs file).
+    let mut raw = vec![0u8; RAVEN_PICASSO_FIXED_TABLE_SIZE];
+    write_f32(&mut raw, 0x000, 65.000); // STAPM limit
+    write_f32(&mut raw, 0x004, 0.569); // STAPM value
+    write_f32(&mut raw, 0x008, 88.000); // Fast PPT limit
+    write_f32(&mut raw, 0x00C, 0.577); // Fast PPT value
+    write_f32(&mut raw, 0x010, 88.000); // Slow PPT limit
+    write_f32(&mut raw, 0x014, 0.565); // Slow PPT value
+    write_f32(&mut raw, 0x018, 65.000); // VDD TDC limit
+    write_f32(&mut raw, 0x01C, 0.045); // VDD TDC value
+    write_f32(&mut raw, 0x020, 50.000); // SoC TDC limit
+    write_f32(&mut raw, 0x024, 0.261); // SoC TDC value
+    write_f32(&mut raw, 0x028, 95.000); // VDD EDC limit
+    write_f32(&mut raw, 0x02C, 76.434); // VDD EDC value
+    write_f32(&mut raw, 0x034, 75.000); // SoC EDC limit
+    write_f32(&mut raw, 0x038, 11.932); // SoC EDC value
+    write_f32(&mut raw, 0x058, 95.000); // Tctl limit
+                                        // Uncalibrated / unverified values from issue #9 dump — must stay None.
+    write_f32(&mut raw, 0x05C, 4.079);
+    write_f32(&mut raw, 0x0F0, 0.900);
+    write_f32(&mut raw, 0x104, 0.127);
+    write_f32(&mut raw, 0x298, 465.258);
+
+    let mut transport = MockTransport::granite_ridge_9700x();
+    transport.info.codename_id = Codename::RavenRidge2 as u32;
+    transport.info.smu_version = "4.30.87.0".into();
+    transport.info.pm_table_version = None;
+    transport.info.pm_table_size = Some(raw.len());
+    transport.set_pm_table(raw.clone());
+
+    let hw = HardwareContext {
+        driver: transport.read_info().unwrap(),
+        codename: Codename::RavenRidge2,
+        cpuid: None,
+        topology: CpuTopology::synthetic(1, 4, 2),
+        capabilities: capabilities_for(Codename::RavenRidge2).unwrap(),
+    };
+
+    let snap = read_telemetry(&transport, &hw).unwrap();
+    assert_eq!(snap.codename, Codename::RavenRidge2);
+    assert_eq!(snap.table_version, RAVEN_PICASSO_UNVERSIONED);
+    assert_eq!(snap.table_size, 1708);
+    assert_eq!(snap.stapm_limit_w, Some(65.000));
+    assert_eq!(snap.stapm_value_w, Some(0.569));
+    assert_eq!(snap.ppt_limit_w, Some(88.000));
+    assert_eq!(snap.ppt_value_w, Some(0.577));
+    assert_eq!(snap.slow_limit_w, Some(88.000));
+    assert_eq!(snap.slow_value_w, Some(0.565));
+    assert_eq!(snap.tdc_limit_a, Some(65.000));
+    assert_eq!(snap.tdc_value_a, Some(0.045));
+    assert_eq!(snap.tdc_soc_limit_a, Some(50.000));
+    assert_eq!(snap.tdc_soc_value_a, Some(0.261));
+    assert_eq!(snap.edc_limit_a, Some(95.000));
+    assert_eq!(snap.edc_value_a, Some(76.434));
+    assert_eq!(snap.edc_soc_limit_a, Some(75.000));
+    assert_eq!(snap.edc_soc_value_a, Some(11.932));
+    assert_eq!(snap.tctl_limit_c, Some(95.000));
+    assert_eq!(snap.tctl_value_c, None);
+    assert_eq!(snap.apu_slow_limit_w, None);
+    assert_eq!(snap.fclk_mhz, None);
+    assert_eq!(snap.vddcr_soc_v, None);
+    assert_eq!(snap.cldo_vddp_v, None);
+
+    // Wrong size without pm_table_version is still refused
+    assert_eq!(
+        resolve_table_version(Codename::RavenRidge2, None, 0x608),
+        None
+    );
+    // Unversioned 0x6AC on unrelated codenames (e.g. Dali / GraniteRidge) is refused
+    assert_eq!(resolve_table_version(Codename::Dali, None, 0x6AC), None);
+    assert_eq!(
+        resolve_table_version(Codename::GraniteRidge, None, 0x6AC),
+        None
+    );
+    assert!(matches!(
+        decode_pm_table(Codename::Dali, RAVEN_PICASSO_UNVERSIONED, &raw),
+        Err(Error::UnsupportedPmTable { .. })
+    ));
 }
 
 #[test]

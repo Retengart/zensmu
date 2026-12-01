@@ -98,7 +98,18 @@ pub(super) fn collect_debug_report_inner(
                         telemetry_error =
                             Some(Error::PmTableTooLarge { size: raw.len() }.to_string());
                     } else {
-                        match (codename, drv.pm_table_version) {
+                        match (
+                            codename,
+                            codename
+                                .and_then(|cn| {
+                                    pm_table::resolve_table_version(
+                                        cn,
+                                        drv.pm_table_version,
+                                        raw.len(),
+                                    )
+                                })
+                                .or(drv.pm_table_version),
+                        ) {
                             (Some(cn), Some(ver)) => {
                                 match pm_table::decode_pm_table(cn, ver, &raw) {
                                     Ok(snap) => telemetry = Some(snap),

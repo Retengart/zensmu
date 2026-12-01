@@ -671,35 +671,35 @@ fn apu1_rembrandt(codename: Codename) -> CpuCapabilities {
     caps
 }
 
-/// Zen 5 Mobile APUs: Strix Point and Krackan Point (mapped to StrixPoint by `ryzen_smu`).
+/// Zen 5 APUs: Strix Point (`0x24`) and Krackan/Gorgon Point (`0x60`, mapped to
+/// `StrixPoint` by `ryzen_smu`).
 ///
-/// Spec-implemented from `ryzen_smu` / `ZenStates-Core` (MP1 RSP `0x03B1_0978`,
-/// RSMU `GetDldoPsmMargin = 0xAF`, CO `-50..+50`, full APU DPTC) — community report
-/// welcome via `zensmu report --raw-pm-table --open`.
+/// Verified live on Ryzen AI 7 450GE (`family 0x1A model 0x60`, SMU `101.72.0`, GitHub issue #10):
+/// - RSMU RSP `0x03B1_0A80` & MP1 RSP `0x03B1_0978` (`TestMessage 0x01` -> `OK 0x1338`).
+/// - PBO status queries (`0x0F` scalar, `0x42` Fmax, `0x11` fused PPT, `0x15` fused TDC,
+///   `0x82` overclockable, `0x0B` CPPC perf scores, `MP1 0x5F` TDP/TjMax, `0x20` iGPU CO)
+///   verified live.
+/// - `RSMU 0xAF` is NOT `GetDldoPsmMargin` on Zen 5 APUs (returns constant `600` across
+///   all 8 cores on #10 and `525` across all 16 cores on Strix Halo #1/#2), so
+///   `get_co_per_core` is left `None` to prevent bogus CO readouts, failed write
+///   verification, and invalid snapshots.
+/// - CO writes prefer `MP1 0x4C`/`0x4B` with `RSMU 0x5D`/`0x53` fallback.
 fn apu1_strix(codename: Codename) -> CpuCapabilities {
     let mut caps = apu1_phoenix(codename);
     caps.rsp_addrs.mp1_rsp = Some(0x03B1_0978);
-    caps.get_co_per_core = Some(OpcodeSpec::rsmu(0xAF));
-    caps
-}
-
-/// Zen 5 Halo APU: Strix Halo (Ryzen AI Max / Max+ 395 / 390 / 385).
-///
-/// Verified live on Ryzen AI Max+ 395 (SMU `10.100.6.0` & `10.100.7.0`, GitHub issues #1 & #2):
-/// - RSMU RSP `0x03B1_0A80` & MP1 RSP `0x03B1_0978` (`TestMessage 0x01` -> `OK 0x1338`).
-/// - PBO status queries (`0x0F` scalar, `0x42` Fmax, `0x11` fused PPT, `0x15` fused TDC,
-///   `0x82` overclockable, `0x0B` CPPC perf scores, `MP1 0x5F` TDP/TjMax) verified live.
-/// - `RSMU 0xAF` is NOT `GetDldoPsmMargin` on Strix Halo (returns constant `525` on all
-///   16 cores across multiple boards/SMU versions), so `get_co_per_core` is left `None`
-///   to prevent bogus CO readouts, failed write verification, and invalid snapshots.
-/// - CO writes prefer hardware-verified `MP1 0x4C`/`0x4B` with `RSMU 0x5D`/`0x53` fallback.
-fn apu1_strix_halo(codename: Codename) -> CpuCapabilities {
-    let mut caps = apu1_strix(codename);
     caps.get_co_per_core = None;
     caps.set_co_per_core = Some(DualOpcode::mp1_then_rsmu(0x4B, 0x53));
     caps.set_co_all_cores = Some(DualOpcode::mp1_then_rsmu(0x4C, 0x5D));
     caps.set_apu_slow_limit = Some(DualOpcode::mp1_then_rsmu(0x23, 0x34));
     caps
+}
+
+/// Zen 5 Halo APU: Strix Halo (Ryzen AI Max / Max+ 395 / 390 / 385).
+///
+/// Verified live on Ryzen AI Max+ 395 (SMU `10.100.6.0` & `10.100.7.0`, GitHub issues #1 & #2);
+/// shares the verified Zen 5 APU capability set with [`apu1_strix`].
+fn apu1_strix_halo(codename: Codename) -> CpuCapabilities {
+    apu1_strix(codename)
 }
 
 #[cfg(test)]
