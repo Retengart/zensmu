@@ -14,7 +14,7 @@ use zensmu_core::safety::guard::BootLoopGuard;
 use zensmu_core::safety::persist;
 use zensmu_core::session::{self, LimitScope};
 use zensmu_core::transport::SmuTransport;
-use zensmu_core::types::{FreqTier, ShaperTierMargins};
+use zensmu_core::types::{FreqTier, PlannedOp, ShaperTierMargins};
 
 impl App {
     pub(super) fn persist_live_profile_now(
@@ -136,21 +136,32 @@ impl App {
         apu: Option<&ApuSetRequest>,
         limits: &mut LimitScope,
         allow_extreme: bool,
-    ) -> zensmu_core::Result<usize> {
-        let mut applied = 0usize;
+    ) -> zensmu_core::Result<Vec<PlannedOp>> {
+        let mut applied = Vec::new();
         if let Some(m) = co_all {
-            applied += co::set_co_all(transport, hw, m, allow_extreme, false)?.len();
+            applied.extend(co::set_co_all(transport, hw, m, allow_extreme, false)?);
         }
         if !co_cores.is_empty() {
-            applied += co::set_co_cores(transport, hw, co_cores, allow_extreme, false)?.len();
+            applied.extend(co::set_co_cores(
+                transport,
+                hw,
+                co_cores,
+                allow_extreme,
+                false,
+            )?);
         }
         if let Some(m) = co_igpu {
-            co::set_igpu_co(transport, hw, m, allow_extreme, false)?;
-            applied += 1;
+            applied.push(co::set_igpu_co(transport, hw, m, allow_extreme, false)?);
         }
         for &(tier, margins) in shaper_tiers {
-            shaper::set_curve_shaper_tier(transport, hw, tier, margins, allow_extreme, false)?;
-            applied += 1;
+            applied.push(shaper::set_curve_shaper_tier(
+                transport,
+                hw,
+                tier,
+                margins,
+                allow_extreme,
+                false,
+            )?);
         }
         limits.record_curve_settings(
             co_all.is_some()
@@ -160,11 +171,11 @@ impl App {
         );
         limits.record_pbo(pbo);
         if let Some(req) = pbo {
-            applied += pbo::set_pbo(transport, hw, req, allow_extreme, false)?.len();
+            applied.extend(pbo::set_pbo(transport, hw, req, allow_extreme, false)?);
         }
         limits.record_apu(apu);
         if let Some(req) = apu {
-            applied += apu::set_apu(transport, hw, req, allow_extreme, false)?.len();
+            applied.extend(apu::set_apu(transport, hw, req, allow_extreme, false)?);
         }
         Ok(applied)
     }
@@ -172,17 +183,17 @@ impl App {
     pub(super) fn apply_reset_co_zero(
         transport: &dyn SmuTransport,
         hw: &HardwareContext,
-    ) -> zensmu_core::Result<usize> {
-        let mut applied = 0usize;
+    ) -> zensmu_core::Result<Vec<PlannedOp>> {
+        let mut applied = Vec::new();
         if hw.capabilities.set_co_all_cores.is_some() {
-            applied += co::set_co_all(transport, hw, 0, false, false)?.len();
+            applied.extend(co::set_co_all(transport, hw, 0, false, false)?);
         } else if hw.capabilities.set_co_per_core.is_some() {
             let pairs: Vec<(u32, i32)> = hw.topology.cores.iter().map(|c| (c.index, 0)).collect();
-            applied += co::set_co_cores(transport, hw, &pairs, false, false)?.len();
+            applied.extend(co::set_co_cores(transport, hw, &pairs, false, false)?);
         }
         if hw.capabilities.set_igpu_co.is_some() {
             match co::set_igpu_co(transport, hw, 0, false, false) {
-                Ok(_) => applied += 1,
+                Ok(op) => applied.push(op),
                 Err(Error::SmuRejected { .. }) => {
                     // iGPU may be disabled in BIOS; match CLI `co reset` tolerance
                 }
@@ -233,7 +244,7 @@ impl App {
             let _ = self.snapshot_store.save_last_state(pre);
         }
 
-        let exec_res: zensmu_core::Result<usize> = match &modal.action {
+        let exec_res = match &modal.action {
             ConfirmAction::ApplyStaged {
                 co_all,
                 co_cores,
@@ -254,13 +265,13 @@ impl App {
                 modal.allow_extreme,
             ),
             ConfirmAction::Rollback(snap) | ConfirmAction::ResetBootBaseline(snap) => {
-                session::apply_snapshot(transport, hw, snap, true, false).map(|ops| ops.len())
+                session::apply_snapshot(transport, hw, snap, true, false)
             }
             ConfirmAction::ResetCoZero => Self::apply_reset_co_zero(transport, hw),
             ConfirmAction::PersistLiveAndEnable
             | ConfirmAction::ToggleBootService { .. }
             | ConfirmAction::ClearBootGuard
-            | ConfirmAction::RunSweep { .. } => Ok(0),
+            | ConfirmAction::RunSweep { .. } => Ok(Vec::new()),
         };
 
         let exec_res = exec_res.map_err(|error| {
@@ -281,7 +292,7 @@ impl App {
         self.poll_telemetry(transport, hw);
 
         match exec_res {
-            Ok(n) => {
+            Ok(ops) => {
                 match modal.action {
                     ConfirmAction::ResetCoZero => {
                         self.staged.retain(|p, _| {
@@ -295,11 +306,22 @@ impl App {
                         self.staged.clear();
                     }
                 }
-                self.last_alert = None;
-                self.set_flash_kind(
-                    format!("Applied {n} SMU operation(s) & verified"),
-                    FlashKind::Success,
-                );
+                let mut message = format!("Applied {} SMU operation(s)", ops.len());
+                let missing: Vec<_> = ops
+                    .iter()
+                    .filter(|op| op.readback_unavailable)
+                    .map(|op| op.description.as_str())
+                    .collect();
+                let kind = if missing.is_empty() {
+                    self.last_alert = None;
+                    FlashKind::Success
+                } else {
+                    message.push_str(" · readback unavailable: ");
+                    message.push_str(&missing.join(", "));
+                    self.last_alert = Some((message.clone(), FlashKind::Warn));
+                    FlashKind::Warn
+                };
+                self.set_flash_kind(message, kind);
             }
             Err(err) => {
                 let (original, recovery) = match &err {

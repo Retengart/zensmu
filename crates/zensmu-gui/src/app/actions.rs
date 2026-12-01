@@ -424,10 +424,20 @@ impl ZensmuApp {
                     self.apu_editor.clear_dirty();
                     self.refresh_safety_files();
                     self.refresh_persist_status();
-                    self.set_toast(
-                        ToastLevel::Success,
-                        format!("{title}: applied {} verified SMU operation(s).", ops.len()),
-                    );
+                    let mut message = format!("{title}: applied {} SMU operation(s).", ops.len());
+                    let missing: Vec<_> = ops
+                        .iter()
+                        .filter(|op| op.readback_unavailable)
+                        .map(|op| op.description.as_str())
+                        .collect();
+                    let level = if missing.is_empty() {
+                        ToastLevel::Success
+                    } else {
+                        message.push_str(" Readback unavailable: ");
+                        message.push_str(&missing.join(", "));
+                        ToastLevel::Warning
+                    };
+                    self.set_toast(level, message);
                     // Refresh live SMU state after a successful mutation so sliders stay in sync.
                     self.dispatch_cli(CliAction::Status, ctx);
                 }

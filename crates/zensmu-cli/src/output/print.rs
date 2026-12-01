@@ -323,13 +323,18 @@ pub fn print_planned_ops(ops: &[PlannedOp], header: &str) {
             None => format!(" [-> {}]", op.target),
         };
         println!(
-            "  {:>2}. {} ({} 0x{:02X}, arg0=0x{:08X}){}",
+            "  {:>2}. {} ({} 0x{:02X}, arg0=0x{:08X}){}{}",
             i + 1,
             op.description,
             op.mailbox.as_str(),
             op.opcode,
             op.args[0],
-            transition
+            transition,
+            if op.readback_unavailable {
+                " (readback unavailable)"
+            } else {
+                ""
+            }
         );
     }
 }

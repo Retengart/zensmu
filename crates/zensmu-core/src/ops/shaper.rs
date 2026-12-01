@@ -66,6 +66,7 @@ fn plan_tier_op(op: OpcodeSpec, tier: FreqTier, margins: ShaperTierMargins) -> P
         args: [packed, 0, 0, 0, 0, 0],
         current: None,
         target: formatted,
+        readback_unavailable: false,
     }
 }
 

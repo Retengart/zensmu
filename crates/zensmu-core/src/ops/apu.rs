@@ -3,8 +3,8 @@
 use crate::error::Result;
 use crate::hw::identity::HardwareContext;
 use crate::ops::{
-    execute_ops, push_single_op, queue_dual_limit, require_single_op, verify_pm_limits,
-    verify_pm_limits_with_retry,
+    execute_ops, mark_missing_readback, push_single_op, queue_dual_limit, require_single_op,
+    verify_pm_limits, verify_pm_limits_with_retry,
 };
 use crate::safety::bounds;
 use crate::transport::SmuTransport;
@@ -86,10 +86,12 @@ pub fn set_apu(
 
     let mut planned = Vec::new();
     let mut exec_ops = Vec::new();
+    let mut pm_ops = Vec::new();
 
     queue_dual_limit(
         &mut planned,
         &mut exec_ops,
+        Some((&mut pm_ops, "apu.stapm_w")),
         req.stapm_w,
         caps.set_stapm_limit,
         "set_stapm_limit",
@@ -102,6 +104,7 @@ pub fn set_apu(
     queue_dual_limit(
         &mut planned,
         &mut exec_ops,
+        None,
         req.stapm_time_s,
         caps.set_stapm_time,
         "set_stapm_time",
@@ -114,6 +117,7 @@ pub fn set_apu(
     queue_dual_limit(
         &mut planned,
         &mut exec_ops,
+        Some((&mut pm_ops, "apu.fast_w")),
         req.fast_w,
         is_apu.then_some(caps.set_ppt).flatten(),
         "set_apu_fast_limit",
@@ -126,6 +130,7 @@ pub fn set_apu(
     queue_dual_limit(
         &mut planned,
         &mut exec_ops,
+        Some((&mut pm_ops, "apu.slow_w")),
         req.slow_w,
         is_apu.then_some(caps.set_slow_limit).flatten(),
         "set_slow_limit",
@@ -138,6 +143,7 @@ pub fn set_apu(
     queue_dual_limit(
         &mut planned,
         &mut exec_ops,
+        None,
         req.slow_time_s,
         caps.set_slow_time,
         "set_slow_time",
@@ -150,6 +156,7 @@ pub fn set_apu(
     queue_dual_limit(
         &mut planned,
         &mut exec_ops,
+        Some((&mut pm_ops, "apu.apu_slow_w")),
         req.apu_slow_w,
         caps.set_apu_slow_limit,
         "set_apu_slow_limit",
@@ -162,6 +169,7 @@ pub fn set_apu(
     queue_dual_limit(
         &mut planned,
         &mut exec_ops,
+        Some((&mut pm_ops, "apu.tdc_soc_a")),
         req.tdc_soc_a,
         caps.set_tdc_soc,
         "set_tdc_soc",
@@ -174,6 +182,7 @@ pub fn set_apu(
     queue_dual_limit(
         &mut planned,
         &mut exec_ops,
+        Some((&mut pm_ops, "apu.edc_soc_a")),
         req.edc_soc_a,
         caps.set_edc_soc,
         "set_edc_soc",
@@ -186,6 +195,7 @@ pub fn set_apu(
     queue_dual_limit(
         &mut planned,
         &mut exec_ops,
+        Some((&mut pm_ops, "apu.apu_skin_temp_c")),
         req.apu_skin_temp_c,
         caps.set_apu_skin_temp,
         "set_apu_skin_temp",
@@ -198,6 +208,7 @@ pub fn set_apu(
     queue_dual_limit(
         &mut planned,
         &mut exec_ops,
+        Some((&mut pm_ops, "apu.dgpu_skin_temp_c")),
         req.dgpu_skin_temp_c,
         caps.set_dgpu_skin_temp,
         "set_dgpu_skin_temp",
@@ -237,16 +248,8 @@ pub fn set_apu(
 
     execute_ops(transport, hw, exec_ops)?;
 
-    let need_pm_verify = req.stapm_w.is_some()
-        || req.fast_w.is_some()
-        || req.slow_w.is_some()
-        || req.apu_slow_w.is_some()
-        || req.tdc_soc_a.is_some()
-        || req.edc_soc_a.is_some()
-        || req.apu_skin_temp_c.is_some()
-        || req.dgpu_skin_temp_c.is_some();
-    if need_pm_verify && hw.driver.has_pm_table {
-        verify_pm_limits_with_retry(transport, hw, |telem| {
+    if !pm_ops.is_empty() {
+        let missing = verify_pm_limits_with_retry(transport, hw, |telem| {
             verify_pm_limits(&[
                 ("apu.stapm_w", req.stapm_w, telem.stapm_limit_w, "W"),
                 ("apu.fast_w", req.fast_w, telem.ppt_limit_w, "W"),
@@ -273,6 +276,7 @@ pub fn set_apu(
                 ),
             ])
         })?;
+        mark_missing_readback(&mut planned, &pm_ops, missing);
     }
 
     Ok(planned)
@@ -311,6 +315,22 @@ mod tests {
             capabilities: capabilities_for(Codename::Phoenix).unwrap(),
         };
         (transport, hw)
+    }
+
+    #[test]
+    fn set_apu_marks_the_limit_without_marking_an_interleaved_time_setting() {
+        let (transport, mut hw) = mock_phoenix_ctx();
+        hw.driver.has_pm_table = false;
+        let req = ApuSetRequest {
+            stapm_time_s: Some(120),
+            fast_w: Some(50),
+            ..ApuSetRequest::default()
+        };
+        let applied = set_apu(&transport, &hw, &req, false, false).unwrap();
+
+        assert_eq!(applied.len(), 2);
+        assert!(!applied[0].readback_unavailable);
+        assert!(applied[1].readback_unavailable);
     }
 
     #[test]
