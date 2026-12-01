@@ -68,6 +68,7 @@ sudo zypper refresh && sudo zypper install --allow-unsigned-rpm kernel-default-d
 ### Homebrew (Linux / Atomic Distros)
 
 ```bash
+brew tap brauliobo/zensmu https://github.com/brauliobo/zensmu.git
 brew install brauliobo/zensmu/zensmu
 # Automatic updates via:
 brew upgrade zensmu
