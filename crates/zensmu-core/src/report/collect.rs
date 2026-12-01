@@ -16,7 +16,7 @@ use crate::transport::SmuTransport;
 use crate::types::Codename;
 use std::path::Path;
 
-const MAX_RAW_PM_FLOATS: usize = 160;
+const MAX_RAW_PM_FLOATS: usize = 1024;
 
 /// Collect a complete, strictly read-only, privacy-safe diagnostic report.
 ///
@@ -271,7 +271,7 @@ fn run_ping_probe(
     }
 }
 
-/// Extract up to 160 non-zero finite floats in `(-100_000.0..100_000.0)` with
+/// Extract up to [`MAX_RAW_PM_FLOATS`] non-zero finite floats in `(-100_000.0..100_000.0)` with
 /// `abs() >= 0.001` from raw little-endian PM table bytes starting at `0x000`.
 pub fn extract_raw_pm_table_floats(raw: &[u8]) -> Vec<PmTableFloatEntry> {
     let mut entries = Vec::new();

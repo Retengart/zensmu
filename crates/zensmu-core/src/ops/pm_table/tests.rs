@@ -201,25 +201,60 @@ fn decodes_zen5_x3d_dual_ccd_and_strix_halo_pm_tables() {
     assert_eq!(snap_sp.uclk_mhz, Some(2800.0));
     assert_eq!(snap_sp.mclk_mhz, Some(3750.0));
 
-    // Krackan / Gorgon Point 0x0065_0008 (0xD54 bytes — AMD Ryzen AI 7 450GE, issue #10)
+    // Krackan Point 0x0065_0005 (0xB78 bytes — Ryzen AI 7 350, RyzenAdj #368)
+    let mut krackan_05 = vec![0u8; 0xB78];
+    write_f32(&mut krackan_05, 0x000, 53.0);
+    write_f32(&mut krackan_05, 0x008, 106.0);
+    write_f32(&mut krackan_05, 0x010, 65.0);
+    write_f32(&mut krackan_05, 0x018, 41.0);
+    write_f32(&mut krackan_05, 0x030, 54.0);
+    write_f32(&mut krackan_05, 0x034, 2.864);
+    write_f32(&mut krackan_05, 0x038, 30.0);
+    write_f32(&mut krackan_05, 0x03C, 1.188);
+    write_f32(&mut krackan_05, 0x040, 92.0);
+    write_f32(&mut krackan_05, 0x044, 34.856);
+    let snap_kp05 = decode_pm_table(Codename::StrixPoint, 0x0065_0005, &krackan_05).unwrap();
+    assert_eq!(snap_kp05.stapm_limit_w, Some(53.0));
+    assert_eq!(snap_kp05.ppt_limit_w, Some(106.0));
+    assert_eq!(snap_kp05.tdc_limit_a, Some(54.0));
+    assert_eq!(snap_kp05.tdc_soc_limit_a, Some(30.0));
+    assert_eq!(snap_kp05.tctl_limit_c, Some(92.0));
+    assert_eq!(snap_kp05.tctl_value_c, Some(34.856));
+
+    // Krackan / Gorgon Point 0x0065_0008 (0xD54 bytes — AMD Ryzen AI 7 450GE, issues #10 & #16)
     let mut krackan = vec![0u8; 0xD54];
     write_f32(&mut krackan, 0x000, 35.0);
+    write_f32(&mut krackan, 0x004, 9.355);
     write_f32(&mut krackan, 0x008, 42.0);
-    write_f32(&mut krackan, 0x010, 35.0);
-    write_f32(&mut krackan, 0x018, 35.0);
-    write_f32(&mut krackan, 0x030, 110.0);
-    write_f32(&mut krackan, 0x038, 45.0);
-    write_f32(&mut krackan, 0x040, 95.0);
-    write_f32(&mut krackan, 0x044, 47.4);
+    write_f32(&mut krackan, 0x00C, 7.783);
+    write_f32(&mut krackan, 0x010, 42.0);
+    write_f32(&mut krackan, 0x014, 7.758);
+    write_f32(&mut krackan, 0x018, 42.0);
+    write_f32(&mut krackan, 0x038, 50.0);
+    write_f32(&mut krackan, 0x03C, 2.660);
+    write_f32(&mut krackan, 0x040, 30.0);
+    write_f32(&mut krackan, 0x044, 1.608);
+    write_f32(&mut krackan, 0x048, 95.0);
+    write_f32(&mut krackan, 0x04C, 45.092);
+    write_f32(&mut krackan, 0x050, 95.0);
+    write_f32(&mut krackan, 0x054, 45.052);
+    write_f32(&mut krackan, 0x2D0, 0.945);
     let snap_kp = decode_pm_table(Codename::StrixPoint, 0x0065_0008, &krackan).unwrap();
     assert_eq!(snap_kp.stapm_limit_w, Some(35.0));
+    assert_eq!(snap_kp.stapm_value_w, Some(9.355));
     assert_eq!(snap_kp.ppt_limit_w, Some(42.0));
-    assert_eq!(snap_kp.slow_limit_w, Some(35.0));
-    assert_eq!(snap_kp.apu_slow_limit_w, Some(35.0));
-    assert_eq!(snap_kp.tdc_limit_a, Some(110.0));
-    assert_eq!(snap_kp.tdc_soc_limit_a, Some(45.0));
+    assert_eq!(snap_kp.ppt_value_w, Some(7.783));
+    assert_eq!(snap_kp.slow_limit_w, Some(42.0));
+    assert_eq!(snap_kp.apu_slow_limit_w, Some(42.0));
+    assert_eq!(snap_kp.tdc_limit_a, Some(50.0));
+    assert_eq!(snap_kp.tdc_value_a, Some(2.660));
+    assert_eq!(snap_kp.tdc_soc_limit_a, Some(30.0));
+    assert_eq!(snap_kp.tdc_soc_value_a, Some(1.608));
     assert_eq!(snap_kp.tctl_limit_c, Some(95.0));
-    assert_eq!(snap_kp.tctl_value_c, Some(47.4));
+    assert_eq!(snap_kp.tctl_value_c, Some(45.092));
+    assert_eq!(snap_kp.apu_skin_temp_limit_c, Some(95.0));
+    assert_eq!(snap_kp.apu_skin_temp_value_c, Some(45.052));
+    assert_eq!(snap_kp.vddcr_soc_v, Some(0.945));
     assert_eq!(snap_kp.fclk_mhz, None);
 
     // Strix Halo 1-CCD 0x0064_010C (min 0xDC0 bytes) + truncated buffer refusal

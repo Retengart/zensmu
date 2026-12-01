@@ -437,12 +437,11 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
                 mclk_mhz: Some(0x4EC),
                 ..PmTableLayout::default()
             }),
-            // Krackan / Gorgon Point (0x0065_0005 / 0x0065_0007 / 0x0065_0008, 0xD54 B;
-            // e.g. Ryzen AI 7 350 & Ryzen AI 7 450GE #10, exposed by brauliobo/ryzen_smu >= 0.2.0).
-            // Header offsets (`0x000..=0x044`) match RyzenAdj `0x00650005`; unverified skin/clock
-            // offsets stay `None` until confirmed by a live raw float dump.
-            0x0065_0005 | 0x0065_0007 | 0x0065_0008 => Some(PmTableLayout {
-                min_size: 0xD54,
+            // Krackan Point (0x0065_0005 / 0x0065_0007, e.g. Ryzen AI 7 350).
+            // Header offsets (`0x000..=0x044`) match RyzenAdj `0x00650005` (#368);
+            // unverified skin/clock offsets stay `None` until confirmed by a live dump.
+            0x0065_0005 | 0x0065_0007 => Some(PmTableLayout {
+                min_size: if version == 0x0065_0005 { 0xB78 } else { 0xB80 },
                 stapm_limit_w: Some(0x000),
                 stapm_value_w: Some(0x004),
                 ppt_limit_w: Some(0x008),
@@ -457,6 +456,35 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
                 tdc_soc_value_a: Some(0x03C),
                 tctl_limit_c: Some(0x040),
                 tctl_value_c: Some(0x044),
+                ..PmTableLayout::default()
+            }),
+            // Krackan / Gorgon Point 0x0065_0008 (0xD54 B, SMU 101.72.0; verified live on
+            // AMD Ryzen AI 7 450GE, GitHub issues #10 & #16):
+            // - 0x030/0x034 are zeroed; TDC/SoC TDC/Tctl/APU Skin shift +0x08 vs 0x0065_0005:
+            //   0x038/0x03C VDD TDC (cross-checked with SVI3 block 0x2BC*0x2C4=0x2C8),
+            //   0x040/0x044 SoC TDC (cross-checked with SVI3 block 0x2D0*0x2D8=0x2DC),
+            //   0x048/0x04C Tctl (matches MP1 0x5F TjMax=95°C & k10temp Tctl=45.2°C),
+            //   0x050/0x054 APU skin / secondary thermal, 0x2D0 VDDCR_SOC.
+            // - Live clock offsets (FCLK/UCLK/MCLK) stay `None` until confirmed by a dump > 0x2E8.
+            0x0065_0008 => Some(PmTableLayout {
+                min_size: 0xD54,
+                stapm_limit_w: Some(0x000),
+                stapm_value_w: Some(0x004),
+                ppt_limit_w: Some(0x008),
+                ppt_value_w: Some(0x00C),
+                slow_limit_w: Some(0x010),
+                slow_value_w: Some(0x014),
+                apu_slow_limit_w: Some(0x018),
+                apu_slow_value_w: Some(0x01C),
+                tdc_limit_a: Some(0x038),
+                tdc_value_a: Some(0x03C),
+                tdc_soc_limit_a: Some(0x040),
+                tdc_soc_value_a: Some(0x044),
+                tctl_limit_c: Some(0x048),
+                tctl_value_c: Some(0x04C),
+                apu_skin_temp_limit_c: Some(0x050),
+                apu_skin_temp_value_c: Some(0x054),
+                vddcr_soc_v: Some(0x2D0),
                 ..PmTableLayout::default()
             }),
             _ => None,
