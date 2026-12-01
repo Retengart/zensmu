@@ -2,6 +2,11 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.7.4] - 2026-12-01
+- Added a one-time hardware-tuning risk disclaimer modal in `zensmu top` and `zensmu-gui` before the first live SMU write or boot-persistence action (persisted to `~/.config/zensmu/disclaimer.ack`), keeping read-only telemetry, dry-run previews, and rollback/reset recovery unblocked.
+- Appended the hardware-tuning risk disclaimer to `zensmu --help` and the generated man page.
+- Clarified project and package descriptions across `README.md`, manifests, and packaging to emphasize defensive guardrails rather than implying risk-free operation.
+
 ## [v0.7.3] - 2026-12-01
 - Scaled Zen 2 (`Matisse`) and Zen 3 (`Vermeer`) PM-table EDC current by average core C0 residency (floored at TDC), fixing artificially high idle EDC readings while preserving full-load accuracy (#11).
 - Automatically rolled back partially applied PBO/APU limits when a TUI apply fails partway through, keeping staged edits intact for retry and preserving learned board caps (#14).
