@@ -213,15 +213,16 @@ impl Error {
     /// version, CPUID mismatch, or unexpected SMU/verification error where a
     /// privacy-safe GitHub diagnostic report helps add hardware support or fix a bug.
     pub fn suggests_report(&self) -> bool {
-        matches!(
-            self,
+        match self {
+            Self::LimitApplyFailed { source, .. } => source.suggests_report(),
             Self::UnsupportedCpu { .. }
-                | Self::UnsupportedPmTable { .. }
-                | Self::IdentityMismatch { .. }
-                | Self::SmuRejected { .. }
-                | Self::MailboxUnhealthy { .. }
-                | Self::VerificationFailed { .. }
-        )
+            | Self::UnsupportedPmTable { .. }
+            | Self::IdentityMismatch { .. }
+            | Self::SmuRejected { .. }
+            | Self::MailboxUnhealthy { .. }
+            | Self::VerificationFailed { .. } => true,
+            _ => false,
+        }
     }
 
     /// Optional actionable CLI hint suggesting `zensmu report` on hardware-support or

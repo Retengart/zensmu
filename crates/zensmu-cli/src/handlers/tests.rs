@@ -218,10 +218,66 @@ slow_w = 40
     assert_eq!(after.ppt_limit_w, Some(45.0), "{err}");
     assert_eq!(after.slow_limit_w, Some(35.0));
     assert!(err.to_string().contains("0x33"), "{err}");
+    assert!(err.suggests_report(), "wrapped SmuRejected should suggest report");
+    assert!(err.report_hint().is_some(), "wrapped SmuRejected should keep report hint");
     if reject_tctl_restore {
         assert!(err.to_string().contains("Tctl"), "{err}");
         assert!(err.to_string().contains("FAILED"), "{err}");
+        assert!(
+            !err.to_string().contains("could not verify Tctl"),
+            "already-failed restore should not be reported twice: {err}"
+        );
     }
+}
+
+#[test]
+fn failed_profile_with_curve_settings_notes_curve_settings_not_rolled_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("co_and_limits.toml");
+    std::fs::write(
+        &profile,
+        r#"
+schema = 1
+[target]
+codename = "granite-ridge"
+[curve_optimizer]
+all = -10
+[pbo]
+ppt_w = 100
+tctl_c = 85
+"#,
+    )
+    .unwrap();
+    let cli = Cli::try_parse_from([
+        "zensmu",
+        "--no-cpuid-check",
+        "--yes",
+        "--state-dir",
+        temp.path().to_str().unwrap(),
+        "profile",
+        "apply",
+        profile.to_str().unwrap(),
+    ])
+    .unwrap();
+    let Command::Profile { action } = &cli.command else {
+        panic!("expected profile command")
+    };
+    let mock = MockTransport::granite_ridge_9700x();
+    mock.set_reject_opcode(0x59, SmuStatus::Failed);
+    mock.set_reject_opcode(0x3F, SmuStatus::Failed);
+
+    let Err(err) = cmd_profile(&cli, &mock, action) else {
+        panic!("Tctl write must fail")
+    };
+
+    assert!(
+        err.to_string().contains("restored previous limits"),
+        "{err}"
+    );
+    assert!(
+        err.to_string().contains("not rolled back: curve settings"),
+        "{err}"
+    );
 }
 
 struct LimitFaults {

@@ -148,6 +148,21 @@ fn verify_pm_limits_with_delays<F>(
 where
     F: FnMut(&pm_table::TelemetrySnapshot) -> Result<()>,
 {
+    if !hw.driver.has_pm_table {
+        return Ok(());
+    }
+    if hw
+        .driver
+        .pm_table_version
+        .is_some_and(|version| !pm_table::has_layout(hw.codename, version))
+    {
+        return Ok(());
+    }
+    let max_size = crate::hw::identity::max_safe_pm_table_size_for(&hw.driver.drv_version);
+    if hw.driver.pm_table_size.is_some_and(|sz| sz > max_size) {
+        return Ok(());
+    }
+
     let mut read_error = None;
     let mut mismatch = None;
 
@@ -162,10 +177,13 @@ where
             {
                 return Ok(());
             }
-            Err(Error::UnsupportedCapability {
-                capability: "pm_table" | "pm_table_version",
-                ..
-            }) => return Ok(()),
+            Err(
+                Error::UnsupportedCapability {
+                    capability: "pm_table" | "pm_table_version",
+                    ..
+                }
+                | Error::PmTableTooLarge { .. },
+            ) => return Ok(()),
             Err(err) => {
                 read_error = Some(err);
                 continue;
@@ -321,7 +339,10 @@ mod tests {
 
     #[test]
     fn verify_pm_limits_keeps_unknown_pm_layouts_optional() {
-        let transport = StalePmTableTransport::default();
+        let transport = StalePmTableTransport {
+            failed_reads: 3,
+            ..Default::default()
+        };
         let mut hw = vermeer_hw(&transport);
         hw.driver.pm_table_version = Some(0xFFFF);
 
@@ -330,7 +351,22 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(transport.reads.load(Ordering::SeqCst), 1);
+        assert_eq!(transport.reads.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn verify_pm_limits_keeps_oversized_pm_tables_optional() {
+        let transport = StalePmTableTransport::default();
+        let mut hw = vermeer_hw(&transport);
+        hw.driver.drv_version = "0.1.7".into();
+        hw.driver.pm_table_size = Some(pm_table::MAX_SAFE_PM_TABLE_SIZE + 64);
+
+        verify_pm_limits_with_delays(&transport, &hw, &[0], &mut |_| {
+            unreachable!("oversized tables on legacy drivers cannot be checked")
+        })
+        .unwrap();
+
+        assert_eq!(transport.reads.load(Ordering::SeqCst), 0);
     }
 
     #[test]

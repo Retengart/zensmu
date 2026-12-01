@@ -166,11 +166,9 @@ impl LimitScope {
         if self.apu.power_mode.is_some() {
             unknown.push("APU power mode");
         }
-        if self.other_settings {
-            unknown.push("curve settings");
-        }
 
         let mut failures = Vec::new();
+        let mut failed_names = Vec::new();
         for (name, profile) in &changes {
             if let Err(error) = session::apply_profile(transport, hw, profile, true, false) {
                 let reason = match error {
@@ -182,23 +180,32 @@ impl LimitScope {
                     other => other.to_string(),
                 };
                 failures.push(format!("{name}: {reason}"));
+                failed_names.push(*name);
             }
         }
         let mut result = if changes.is_empty() {
             "no observed limit changes to restore".into()
         } else {
-            match settled_snapshot(transport, hw) {
-                Ok(after) => {
-                    let unresolved: Vec<_> = changes
-                        .iter()
-                        .filter(|(_, profile)| !profile.diff_against(&after).is_empty())
-                        .map(|(name, _)| *name)
-                        .collect();
-                    if !unresolved.is_empty() {
-                        failures.push(format!("could not verify {}", unresolved.join(", ")));
+            let to_verify: Vec<_> = changes
+                .iter()
+                .filter(|(name, _)| !failed_names.contains(name))
+                .collect();
+            if !to_verify.is_empty() {
+                match settled_snapshot(transport, hw) {
+                    Ok(after) => {
+                        let unresolved: Vec<_> = to_verify
+                            .into_iter()
+                            .filter(|(_, profile)| !profile.diff_against(&after).is_empty())
+                            .map(|(name, _)| *name)
+                            .collect();
+                        if !unresolved.is_empty() {
+                            failures.push(format!("could not verify {}", unresolved.join(", ")));
+                        }
+                    }
+                    Err(error) => {
+                        failures.push(format!("could not verify restored limits: {error}"))
                     }
                 }
-                Err(error) => failures.push(format!("could not verify restored limits: {error}")),
             }
             if failures.is_empty() {
                 "restored previous limits".into()
@@ -209,6 +216,9 @@ impl LimitScope {
         if !unknown.is_empty() {
             result.push_str("; rollback could not verify: ");
             result.push_str(&unknown.join(", "));
+        }
+        if self.other_settings {
+            result.push_str("; not rolled back: curve settings");
         }
         result
     }
