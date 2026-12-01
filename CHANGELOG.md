@@ -2,6 +2,10 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.7.1] - 2026-11-30
+- Bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) `v0.2.1`, fixing a Zen 5 (`Granite Ridge`) PM table probe race (`0xFD` `CmdRejectedPrereq`) that could disable `pm_table` during live DKMS module reload on upgrade until a manual `rmmod`/`modprobe`.
+- Generalized `0xFD` PM table transfer backoff retries to all supported CPUs and lowered optional SMU probe rejections from `pr_warn` to `pr_debug` to keep `dmesg` clean.
+
 ## [v0.7.0] - 2026-11-30
 - Switched bundled DKMS driver, `zensmu driver install`, and packaging to our maintained [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) `v0.2.0` fork (fixes mailbox retry-wrap, `smu.c:213` false-OK, Clang/LLVM kernel builds, Lucienne/Renoir SMU version handling, and adds chunked `bin_attribute` PM tables up to `0x2D74` bytes).
 - Added Krackan / Gorgon Point PM table support (`0x00650005`, `0x00650007`, `0x00650008` — e.g. Ryzen AI 7 450GE, #10) and aligned Strix Point (`0x005D0008`–`0x005D000B`) offsets.
@@ -64,6 +68,7 @@ All notable changes to **zensmu** are documented in this file.
 - Initial public release: safety-first Rust CLI (`zensmu`), live TUI (`zensmu top`), and unprivileged desktop GUI (`zensmu-gui` with `pkexec` elevation).
 - Supports Curve Optimizer (per-core, all-core, iGPU), Zen 5 15-point Curve Shaper, PBO & APU DPTC limits, harvested-core discovery, SMN RSP false-OK defense, snapshots/rollback, boot/resume `systemd` persistence, and WCAG 2.1 AA validated dark UI.
 
+[v0.7.1]: https://github.com/brauliobo/zensmu/compare/v0.7.0...v0.7.1
 [v0.7.0]: https://github.com/brauliobo/zensmu/compare/v0.6.2...v0.7.0
 [v0.6.2]: https://github.com/brauliobo/zensmu/compare/v0.6.1...v0.6.2
 [v0.6.1]: https://github.com/brauliobo/zensmu/compare/v0.6.0...v0.6.1

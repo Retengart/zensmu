@@ -372,7 +372,7 @@ pub(super) fn install_via_dkms(
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "0.2.0".to_string());
+                .unwrap_or_else(|| "0.2.1".to_string());
             (bundled_dir.to_path_buf(), ver)
         } else {
             let workdir = make_temp_dir("zensmu-driver-src")?;
@@ -407,8 +407,8 @@ pub(super) fn install_via_dkms(
             .filter(|s| !s.is_empty());
 
             let ver = match (rev, sha) {
-                (Some(r), Some(s)) => format!("0.2.0.r{r}.g{s}"),
-                _ => "0.2.0".to_string(),
+                (Some(r), Some(s)) => format!("0.2.1.r{r}.g{s}"),
+                _ => "0.2.1".to_string(),
             };
             (clone_dir, ver)
         };
