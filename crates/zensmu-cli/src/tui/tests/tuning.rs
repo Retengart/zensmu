@@ -7,7 +7,8 @@ use super::{buffer_text, mock_9700x};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
-use zensmu_core::hw::identity::HardwareContext;
+use zensmu_core::error::SmuStatus;
+use zensmu_core::hw::identity::{detect_hardware, HardwareContext};
 use zensmu_core::hw::profiles::capabilities_for;
 use zensmu_core::hw::topology::CpuTopology;
 use zensmu_core::ops::apu::ApuSetRequest;
@@ -114,6 +115,75 @@ fn tune_stage_dry_run_apply_and_rollback_co_and_pbo() {
         .cores
         .iter()
         .all(|c| c.margin == 0));
+    assert_eq!(
+        pm_table::read_telemetry(&transport, &hw)
+            .unwrap()
+            .ppt_limit_w,
+        Some(88.0)
+    );
+}
+
+#[test]
+fn tune_restores_changed_limits_after_a_partial_apply_failure() {
+    let transport = MockTransport::phoenix_apu();
+    let hw = detect_hardware(&transport, false).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(500);
+    app.active_tab = ViewTab::Tune;
+    app.test_allow_writes = true;
+    app.snapshot_store = SnapshotStore::new(tmp.path().join("state"));
+    app.poll_telemetry(&transport, &hw);
+    app.refresh_mailbox(&transport, &hw);
+    app.staged.insert(TuneParam::PboTctl, TuneValue::Int(80));
+    app.staged.insert(TuneParam::ApuFast, TuneValue::Int(50));
+    app.staged.insert(TuneParam::ApuSlow, TuneValue::Int(40));
+    transport.set_reject_opcode(0x16, SmuStatus::Failed);
+    transport.set_reject_opcode(0x33, SmuStatus::Failed);
+
+    let press = |key| KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE);
+    app.handle_key(press('a'), &transport, &hw);
+    assert!(app.confirm_modal.is_some());
+    app.handle_key(press('y'), &transport, &hw);
+
+    let limits = pm_table::read_telemetry(&transport, &hw).unwrap();
+    assert_eq!(limits.tctl_limit_c, Some(85.0));
+    assert_eq!(limits.ppt_limit_w, Some(45.0));
+    assert_eq!(limits.slow_limit_w, Some(35.0));
+    assert_eq!(app.staged.len(), 3);
+    let (message, kind) = app.active_flash().unwrap();
+    assert_eq!(kind, FlashKind::Error);
+    assert!(message.contains("0x33"), "{message}");
+    assert!(message.contains("restored previous limits"), "{message}");
+}
+
+#[test]
+fn tune_does_not_attempt_limit_rollback_before_the_limit_phase() {
+    let (transport, hw) = mock_9700x();
+    let setter = hw.capabilities.set_co_all_cores.unwrap();
+    transport.set_reject_opcode(setter.primary.opcode, SmuStatus::Failed);
+    if let Some(fallback) = setter.fallback {
+        transport.set_reject_opcode(fallback.opcode, SmuStatus::Failed);
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(500);
+    app.active_tab = ViewTab::Tune;
+    app.test_allow_writes = true;
+    app.snapshot_store = SnapshotStore::new(tmp.path().join("state"));
+    app.poll_telemetry(&transport, &hw);
+    app.refresh_mailbox(&transport, &hw);
+    app.staged.insert(TuneParam::CoAll, TuneValue::Int(-10));
+    app.staged.insert(TuneParam::PboPpt, TuneValue::Int(100));
+
+    let press = |key| KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE);
+    app.handle_key(press('a'), &transport, &hw);
+    assert!(app.confirm_modal.is_some());
+    app.handle_key(press('y'), &transport, &hw);
+
+    let (message, kind) = app.active_flash().unwrap();
+    assert_eq!(kind, FlashKind::Error);
+    assert!(message.contains("SMU rejected command"), "{message}");
+    assert!(!message.contains("limit changes to restore"), "{message}");
     assert_eq!(
         pm_table::read_telemetry(&transport, &hw)
             .unwrap()

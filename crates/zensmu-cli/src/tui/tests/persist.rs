@@ -267,9 +267,9 @@ fn tune_hardware_clamped_records_board_caps_and_renders_untruncated_warning() {
     assert!(app.confirm_modal.is_some());
     app.handle_key(press(KeyCode::Char('y')), &transport, &hw);
 
-    // Modal closed, staged cleared, board_caps recorded for both clamped params
+    // Keep the staged request editable after reporting the clamp and attempting rollback.
     assert!(app.confirm_modal.is_none());
-    assert!(app.staged.is_empty());
+    assert_eq!(app.staged.len(), 3);
     assert_eq!(app.board_caps.get(&TuneParam::PboPpt), None);
     assert_eq!(app.board_caps.get(&TuneParam::PboTdc), Some(&100));
     assert_eq!(app.board_caps.get(&TuneParam::PboEdc), Some(&120));
@@ -277,11 +277,19 @@ fn tune_hardware_clamped_records_board_caps_and_renders_untruncated_warning() {
     let expected_msg = "Board/BIOS cap hit: pbo.tdc_a (req 140 A -> cap 100 A), pbo.edc_a (req 220 A -> cap 120 A) (check BIOS PBO Limits)";
     let (flash_msg, flash_kind) = app.active_flash().expect("board-cap warning flash");
     assert_eq!(flash_kind, FlashKind::Warn);
-    assert_eq!(flash_msg, expected_msg);
+    assert!(flash_msg.starts_with(expected_msg), "{flash_msg}");
+    assert!(
+        flash_msg.contains("limit rollback incomplete: EDC"),
+        "{flash_msg}"
+    );
     assert_eq!(
         app.last_alert.as_ref(),
-        Some(&(expected_msg.to_string(), FlashKind::Warn))
+        Some(&(flash_msg.to_string(), FlashKind::Warn))
     );
+    let active = zensmu_core::ops::pm_table::read_telemetry(&transport, &hw).unwrap();
+    assert_eq!(active.ppt_limit_w, Some(88.0));
+    assert_eq!(active.tdc_limit_a, Some(75.0));
+    assert_eq!(active.edc_limit_a, Some(120.0));
 
     // param_bounds_summary includes learned board cap
     let edc_bounds = param_bounds_summary(&app, TuneParam::PboEdc, &hw);

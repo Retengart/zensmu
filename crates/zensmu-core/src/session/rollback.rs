@@ -70,17 +70,28 @@ impl LimitScope {
         }
     }
 
-    /// Scope covering a staged TUI/interactive batch with optional PBO, APU, and curve changes.
-    pub fn staged(
-        pbo: Option<&PboSetRequest>,
-        apu: Option<&ApuSetRequest>,
-        other_settings: bool,
-    ) -> Self {
-        Self {
-            pbo: pbo.map(pbo_profile_from_request).unwrap_or_default(),
-            apu: apu.map(apu_profile_from_request).unwrap_or_default(),
-            other_settings,
+    /// Record that a PBO limit request reached execution.
+    pub fn record_pbo(&mut self, req: Option<&PboSetRequest>) {
+        if let Some(req) = req {
+            self.pbo = pbo_profile_from_request(req);
         }
+    }
+
+    /// Record that an APU DPTC limit request reached execution.
+    pub fn record_apu(&mut self, req: Option<&ApuSetRequest>) {
+        if let Some(req) = req {
+            self.apu = apu_profile_from_request(req);
+        }
+    }
+
+    /// Record whether non-limit curve settings were already applied before limits.
+    pub fn record_curve_settings(&mut self, other_settings: bool) {
+        self.other_settings = other_settings;
+    }
+
+    /// Returns true if no PBO or APU limit changes are tracked in this scope.
+    pub fn is_empty(&self) -> bool {
+        self.pbo == PboProfile::default() && self.apu == ApuProfile::default()
     }
 
     /// Compare `before` against settled live readback, restore any requested limits
@@ -92,7 +103,7 @@ impl LimitScope {
         before: &SmuStateSnapshot,
         source: Error,
     ) -> Error {
-        if self.pbo == PboProfile::default() && self.apu == ApuProfile::default() {
+        if self.is_empty() {
             return source;
         }
 

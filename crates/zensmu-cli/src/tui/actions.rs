@@ -134,6 +134,7 @@ impl App {
         shaper_tiers: &[(FreqTier, ShaperTierMargins)],
         pbo: Option<&PboSetRequest>,
         apu: Option<&ApuSetRequest>,
+        limits: &mut LimitScope,
         allow_extreme: bool,
     ) -> zensmu_core::Result<usize> {
         let mut applied = 0usize;
@@ -151,9 +152,17 @@ impl App {
             shaper::set_curve_shaper_tier(transport, hw, tier, margins, allow_extreme, false)?;
             applied += 1;
         }
+        limits.record_curve_settings(
+            co_all.is_some()
+                || !co_cores.is_empty()
+                || co_igpu.is_some()
+                || !shaper_tiers.is_empty(),
+        );
+        limits.record_pbo(pbo);
         if let Some(req) = pbo {
             applied += pbo::set_pbo(transport, hw, req, allow_extreme, false)?.len();
         }
+        limits.record_apu(apu);
         if let Some(req) = apu {
             applied += apu::set_apu(transport, hw, req, allow_extreme, false)?.len();
         }
@@ -216,9 +225,10 @@ impl App {
             return;
         }
 
+        let mut limits = LimitScope::default();
         // Capture pre-change snapshot and persist boot-baseline + last-state best-effort
-        let pre_snap = session::capture_snapshot(transport, hw).ok();
-        if let Some(ref pre) = pre_snap {
+        let before = session::capture_snapshot(transport, hw);
+        if let Ok(pre) = &before {
             let _ = self.snapshot_store.ensure_boot_baseline(pre);
             let _ = self.snapshot_store.save_last_state(pre);
         }
@@ -240,21 +250,9 @@ impl App {
                 shaper_tiers,
                 pbo.as_ref(),
                 apu.as_ref(),
+                &mut limits,
                 modal.allow_extreme,
-            )
-            .map_err(|err| match (&pre_snap, err) {
-                // Keep HardwareClamped unwrapped in TUI so board_caps discovery banner stays intact.
-                (_, err @ Error::HardwareClamped { .. }) => err,
-                (Some(before), err) => {
-                    let has_curve = co_all.is_some()
-                        || !co_cores.is_empty()
-                        || co_igpu.is_some()
-                        || !shaper_tiers.is_empty();
-                    LimitScope::staged(pbo.as_ref(), apu.as_ref(), has_curve)
-                        .recover(transport, hw, before, err)
-                }
-                (None, err) => err,
-            }),
+            ),
             ConfirmAction::Rollback(snap) | ConfirmAction::ResetBootBaseline(snap) => {
                 session::apply_snapshot(transport, hw, snap, true, false).map(|ops| ops.len())
             }
@@ -264,6 +262,19 @@ impl App {
             | ConfirmAction::ClearBootGuard
             | ConfirmAction::RunSweep { .. } => Ok(0),
         };
+
+        let exec_res = exec_res.map_err(|error| {
+            if limits.is_empty() {
+                return error;
+            }
+            match &before {
+                Ok(pre) => limits.recover(transport, hw, pre, error),
+                Err(snapshot_error) => Error::LimitApplyFailed {
+                    source: Box::new(error),
+                    recovery: format!("limit rollback unavailable: {snapshot_error}"),
+                },
+            }
+        });
 
         // Always refresh live mailbox + telemetry right after write attempts
         self.refresh_mailbox(transport, hw);
@@ -290,26 +301,38 @@ impl App {
                     FlashKind::Success,
                 );
             }
-            Err(Error::HardwareClamped { summary, clamped }) => {
-                for item in &clamped {
-                    if let Some(param) = tune_param_from_clamped_field(&item.field) {
-                        self.board_caps.insert(param, item.actual_value);
-                    }
-                }
-                self.refresh_all(transport, hw);
-                self.staged.clear();
-                let msg = format!("Board/BIOS cap hit: {summary} (check BIOS PBO Limits)");
-                self.last_alert = Some((msg.clone(), FlashKind::Warn));
-                self.set_flash_kind(msg, FlashKind::Warn);
-            }
             Err(err) => {
-                let msg = if err.suggests_report() {
-                    format!("SMU apply failed: {err} · run 'zensmu report --open'")
-                } else {
-                    format!("SMU apply failed: {err}")
+                let (original, recovery) = match &err {
+                    Error::LimitApplyFailed { source, recovery } => {
+                        (source.as_ref(), Some(recovery))
+                    }
+                    _ => (&err, None),
                 };
-                self.last_alert = Some((msg.clone(), FlashKind::Error));
-                self.set_flash_kind(msg, FlashKind::Error);
+                let (msg, kind) = if let Error::HardwareClamped { summary, clamped } = original {
+                    for item in clamped {
+                        if let Some(param) = tune_param_from_clamped_field(&item.field) {
+                            self.board_caps.insert(param, item.actual_value);
+                        }
+                    }
+                    self.refresh_all(transport, hw);
+                    let mut msg = format!("Board/BIOS cap hit: {summary} (check BIOS PBO Limits)");
+                    if let Some(recovery) = recovery {
+                        msg.push_str(" · ");
+                        msg.push_str(recovery);
+                    } else {
+                        self.staged.clear();
+                    }
+                    (msg, FlashKind::Warn)
+                } else if err.suggests_report() {
+                    (
+                        format!("SMU apply failed: {err} · run 'zensmu report --open'"),
+                        FlashKind::Error,
+                    )
+                } else {
+                    (format!("SMU apply failed: {err}"), FlashKind::Error)
+                };
+                self.last_alert = Some((msg.clone(), kind));
+                self.set_flash_kind(msg, kind);
             }
         }
     }
