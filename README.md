@@ -65,6 +65,16 @@ sudo zypper addrepo --no-gpgcheck https://brauliobo.github.io/zensmu/rpm zensmu
 sudo zypper refresh && sudo zypper install --allow-unsigned-rpm kernel-default-devel dkms zensmu
 ```
 
+### Homebrew (Linux / Atomic Distros)
+
+```bash
+brew install brauliobo/zensmu/zensmu
+# Automatic updates via:
+brew upgrade zensmu
+```
+
+> Homebrew installs the prebuilt `zensmu` CLI/TUI, `zensmu-gui`, man page, shell completions, and bundled packaging files (systemd/polkit/desktop/DKMS sources under `$(brew --prefix zensmu)/share/zensmu/packaging`). On immutable/atomic distros (Bazzite, Bluefin, Aurora, Silverblue), ensure the `ryzen_smu` kernel module is present in your image or layered via `rpm-ostree`.
+
 ### Direct Packages, COPR & Source
 
 Direct `.deb`, `.rpm`, `.pkg.tar.zst`, `.tar.gz`, and standalone `ryzen-smu-dkms` packages are on [GitHub Releases](https://github.com/brauliobo/zensmu/releases); a Fedora COPR spec is in [`packaging/copr/zensmu.spec`](packaging/copr/zensmu.spec).
