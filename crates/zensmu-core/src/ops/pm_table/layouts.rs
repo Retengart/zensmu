@@ -1,5 +1,21 @@
 use crate::types::Codename;
 
+/// Zen 2 (`Matisse`) / Zen 3 (`Vermeer`) C0-residency EDC scaling metadata.
+///
+/// On these SMU firmwares, raw `EDC_VALUE` (`0x024`) is an unscaled value that
+/// saturates near `EDC_LIMIT` even at light load. Both `ryzen_smu`
+/// (`userspace/monitor_cpu.c`) and `hattedsquirrel/ryzen_monitor` rescale it by
+/// average core C0 residency (`max(edc_raw * avg_c0_fraction, tdc_value)`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct EdcC0Scaling {
+    /// Byte offset of `CORE_C0[0]` (`core_slots` contiguous floats in `0..=100`).
+    pub(super) core_c0_offset: usize,
+    /// Number of core slots in this PM table layout (`8` for 1-CCD, `16` for 2-CCD).
+    pub(super) core_slots: usize,
+    /// Byte offset of `AVG_CORE_COUNT` (`sum(CORE_C0[i] / 100)`), used as fallback.
+    pub(super) avg_core_count_offset: usize,
+}
+
 /// Verified byte offsets for a specific `(Codename, pm_table_version)` pair
 /// (cross-referenced against `ZenStates-Core/Hardware/PowerTable.cs`).
 #[derive(Debug, Clone, Copy, Default)]
@@ -13,6 +29,7 @@ pub(super) struct PmTableLayout {
     pub(super) tctl_value_c: Option<usize>,
     pub(super) edc_limit_a: Option<usize>,
     pub(super) edc_value_a: Option<usize>,
+    pub(super) edc_c0_scaling: Option<EdcC0Scaling>,
     pub(super) stapm_limit_w: Option<usize>,
     pub(super) stapm_value_w: Option<usize>,
     pub(super) slow_limit_w: Option<usize>,
@@ -225,25 +242,53 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
                 ..PmTableLayout::default()
             }),
             0x0038_0505 | 0x0038_0605 | 0x0038_0705 | 0x0038_0804 | 0x0038_0805 | 0x0038_0904
-            | 0x0038_0905 => Some(PmTableLayout {
-                min_size: 0x230,
-                ppt_limit_w: Some(0x000),
-                ppt_value_w: Some(0x004),
-                tdc_limit_a: Some(0x008),
-                tdc_value_a: Some(0x00C),
-                tctl_limit_c: Some(0x010),
-                tctl_value_c: Some(0x014),
-                edc_limit_a: Some(0x020),
-                edc_value_a: Some(0x024),
-                vddcr_soc_v: Some(0x0B4),
-                fclk_mhz: Some(0x0C0),
-                uclk_mhz: Some(0x0C8),
-                mclk_mhz: Some(0x0CC),
-                cldo_vddp_v: Some(0x224),
-                cldo_vddg_iod_v: Some(0x228),
-                cldo_vddg_ccd_v: Some(0x22C),
-                ..PmTableLayout::default()
-            }),
+            | 0x0038_0905 => {
+                // Verified C0-residency & AVG_CORE_COUNT offsets from ryzen_monitor
+                // pm_tables.c and live 5950X (0x0038_0805, issue #11) / 5800X3D (0x0038_0905) dumps.
+                let edc_c0_scaling = match version {
+                    0x0038_0804 => Some(EdcC0Scaling {
+                        core_c0_offset: 0x464,
+                        core_slots: 16,
+                        avg_core_count_offset: 0x23C,
+                    }),
+                    0x0038_0805 => Some(EdcC0Scaling {
+                        core_c0_offset: 0x470,
+                        core_slots: 16,
+                        avg_core_count_offset: 0x248,
+                    }),
+                    0x0038_0904 => Some(EdcC0Scaling {
+                        core_c0_offset: 0x384,
+                        core_slots: 8,
+                        avg_core_count_offset: 0x23C,
+                    }),
+                    0x0038_0905 => Some(EdcC0Scaling {
+                        core_c0_offset: 0x390,
+                        core_slots: 8,
+                        avg_core_count_offset: 0x248,
+                    }),
+                    _ => None,
+                };
+                Some(PmTableLayout {
+                    min_size: 0x230,
+                    ppt_limit_w: Some(0x000),
+                    ppt_value_w: Some(0x004),
+                    tdc_limit_a: Some(0x008),
+                    tdc_value_a: Some(0x00C),
+                    tctl_limit_c: Some(0x010),
+                    tctl_value_c: Some(0x014),
+                    edc_limit_a: Some(0x020),
+                    edc_value_a: Some(0x024),
+                    edc_c0_scaling,
+                    vddcr_soc_v: Some(0x0B4),
+                    fclk_mhz: Some(0x0C0),
+                    uclk_mhz: Some(0x0C8),
+                    mclk_mhz: Some(0x0CC),
+                    cldo_vddp_v: Some(0x224),
+                    cldo_vddg_iod_v: Some(0x228),
+                    cldo_vddg_ccd_v: Some(0x22C),
+                    ..PmTableLayout::default()
+                })
+            }
             _ => None,
         },
         Codename::Matisse | Codename::CastlePeak => {
@@ -253,6 +298,19 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
                     (0x1FC, 0x0B4, 0x0C0, 0x0C8, 0x0CC, 0x1F4, 0x1F8)
                 }
                 _ => return None,
+            };
+            let edc_c0_scaling = match version {
+                0x0024_0803 => Some(EdcC0Scaling {
+                    core_c0_offset: 0x40C,
+                    core_slots: 16,
+                    avg_core_count_offset: 0x204,
+                }),
+                0x0024_0903 => Some(EdcC0Scaling {
+                    core_c0_offset: 0x32C,
+                    core_slots: 8,
+                    avg_core_count_offset: 0x204,
+                }),
+                _ => None,
             };
             Some(PmTableLayout {
                 min_size,
@@ -264,6 +322,7 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
                 tctl_value_c: Some(0x014),
                 edc_limit_a: Some(0x020),
                 edc_value_a: Some(0x024),
+                edc_c0_scaling,
                 vddcr_soc_v: Some(vsoc),
                 fclk_mhz: Some(fclk),
                 uclk_mhz: Some(uclk),

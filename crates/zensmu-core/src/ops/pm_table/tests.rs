@@ -655,6 +655,60 @@ fn decodes_raven_ridge2_0x6ac_3400g_unversioned_pm_table() {
 }
 
 #[test]
+fn vermeer_and_matisse_edc_scales_by_c0_residency_and_floors_at_tdc() {
+    // Reproduces GitHub issue #11 (Ryzen 9 5950X, 0x0038_0805, 0x8F0 bytes):
+    // raw 0x024 = 129.88 A while TDC = 30.09 A and AVG_CORE_COUNT = 1.136 / 16.
+    let mut raw = vec![0u8; 0x8F0];
+    write_f32(&mut raw, 0x008, 95.0);
+    write_f32(&mut raw, 0x00C, 30.09);
+    write_f32(&mut raw, 0x020, 140.0);
+    write_f32(&mut raw, 0x024, 129.88);
+    write_f32(&mut raw, 0x248, 1.136); // AVG_CORE_COUNT fallback
+
+    let light = decode_pm_table(Codename::Vermeer, 0x0038_0805, &raw).unwrap();
+    assert_eq!(light.edc_limit_a, Some(140.0));
+    // 129.88 * (1.136 / 16) = 9.22 A -> floored to TDC 30.09 A
+    assert!((light.edc_value_a.unwrap() - 30.09).abs() < 0.01);
+
+    // Half-loaded 16-core 5950X (8 cores @ 100% C0, raw EDC 140 A, TDC 55 A -> 70 A)
+    write_f32(&mut raw, 0x00C, 55.0);
+    write_f32(&mut raw, 0x024, 140.0);
+    for core in 0..8 {
+        write_f32(&mut raw, 0x470 + core * 4, 100.0);
+    }
+    let half = decode_pm_table(Codename::Vermeer, 0x0038_0805, &raw).unwrap();
+    assert!((half.edc_value_a.unwrap() - 70.0).abs() < 0.01);
+
+    // 12-core 5900X on 16-slot 0x0038_0805: 12 active cores @ 100% C0 should scale to 100% (140 A)
+    for core in 0..12 {
+        write_f32(&mut raw, 0x470 + core * 4, 100.0);
+    }
+    let mut transport = MockTransport::granite_ridge_9700x();
+    transport.info.codename_id = Codename::Vermeer as u32;
+    transport.info.pm_table_version = Some(0x0038_0805);
+    transport.info.pm_table_size = Some(raw.len());
+    transport.set_pm_table(raw);
+    let hw_5900x = HardwareContext {
+        driver: transport.read_info().unwrap(),
+        codename: Codename::Vermeer,
+        cpuid: None,
+        topology: CpuTopology::synthetic(2, 6, 2), // 12 physical cores
+        capabilities: capabilities_for(Codename::Vermeer).unwrap(),
+    };
+    let full_12c = read_telemetry(&transport, &hw_5900x).unwrap();
+    assert!((full_12c.edc_value_a.unwrap() - 140.0).abs() < 0.01);
+
+    // 8-core Vermeer 0x0038_0905 (5800X3D live reference: EDC 76.79 A, TDC 8.04 A, AVG 1.195 -> 11.47 A)
+    let mut raw_8c = vec![0u8; 0x5D0];
+    write_f32(&mut raw_8c, 0x00C, 8.04);
+    write_f32(&mut raw_8c, 0x020, 140.0);
+    write_f32(&mut raw_8c, 0x024, 76.79);
+    write_f32(&mut raw_8c, 0x248, 1.195);
+    let snap_8c = decode_pm_table(Codename::Vermeer, 0x0038_0905, &raw_8c).unwrap();
+    assert!((snap_8c.edc_value_a.unwrap() - (76.79 * 1.195 / 8.0)).abs() < 0.05);
+}
+
+#[test]
 fn dump_raw_pm_table_writes_file() {
     let transport = MockTransport::granite_ridge_9700x();
     let dir = tempfile::tempdir().unwrap();

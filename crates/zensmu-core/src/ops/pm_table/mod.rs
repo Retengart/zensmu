@@ -15,7 +15,7 @@ mod layouts;
 #[cfg(test)]
 mod tests;
 
-use layouts::layout_for;
+use layouts::{layout_for, EdcC0Scaling};
 
 pub(super) fn has_layout(codename: Codename, version: u32) -> bool {
     layout_for(codename, version).is_some()
@@ -155,6 +155,54 @@ pub fn decode_pm_table(codename: Codename, version: u32, raw: &[u8]) -> Result<T
     decode_pm_table_with_limit(codename, version, raw, MAX_SAFE_PM_TABLE_SIZE)
 }
 
+/// Rescale raw Zen 2 (`Matisse`) / Zen 3 (`Vermeer`) `EDC_VALUE` (`0x024`) by
+/// average core C0 residency and floor at `TDC_VALUE`, matching `ryzen_smu`
+/// (`userspace/monitor_cpu.c`) and `hattedsquirrel/ryzen_monitor`.
+fn scale_zen23_edc(
+    raw: &[u8],
+    raw_edc: f32,
+    tdc_value: Option<f32>,
+    scaling: EdcC0Scaling,
+    physical_cores: Option<usize>,
+) -> f32 {
+    let divisor = physical_cores
+        .filter(|&c| c > 0 && c <= scaling.core_slots)
+        .unwrap_or(scaling.core_slots) as f32;
+
+    let avg_c0_fraction = {
+        let c0_end = scaling
+            .core_c0_offset
+            .checked_add(scaling.core_slots.saturating_mul(4));
+        let from_cores = c0_end.filter(|&end| end <= raw.len()).and_then(|_| {
+            let mut sum = 0.0_f32;
+            for i in 0..scaling.core_slots {
+                let v = read_f32_sane(raw, Some(scaling.core_c0_offset + i * 4), 0.0, 100.5)?;
+                sum += v;
+            }
+            (sum > 0.0).then_some((sum / (divisor * 100.0)).clamp(0.0, 1.0))
+        });
+
+        from_cores.or_else(|| {
+            read_f32_sane(
+                raw,
+                Some(scaling.avg_core_count_offset),
+                0.0,
+                scaling.core_slots as f32 + 0.5,
+            )
+            .filter(|&v| v > 0.0)
+            .map(|avg_cores| (avg_cores / divisor).clamp(0.0, 1.0))
+        })
+    };
+
+    match avg_c0_fraction {
+        Some(frac) => {
+            let scaled = raw_edc * frac;
+            tdc_value.map_or(scaled, |tdc| scaled.max(tdc))
+        }
+        None => raw_edc,
+    }
+}
+
 /// Decode a raw PM table buffer with an explicit driver-aware maximum byte limit
 /// (`4096` for legacy `ryzen_smu 0.1.x`, `16384` for `brauliobo/ryzen_smu >= 0.2.0`).
 pub fn decode_pm_table_with_limit(
@@ -162,6 +210,16 @@ pub fn decode_pm_table_with_limit(
     version: u32,
     raw: &[u8],
     max_size: usize,
+) -> Result<TelemetrySnapshot> {
+    decode_pm_table_inner(codename, version, raw, max_size, None)
+}
+
+fn decode_pm_table_inner(
+    codename: Codename,
+    version: u32,
+    raw: &[u8],
+    max_size: usize,
+    physical_cores: Option<usize>,
 ) -> Result<TelemetrySnapshot> {
     if raw.len() > max_size {
         return Err(Error::PmTableTooLarge { size: raw.len() });
@@ -181,6 +239,19 @@ pub fn decode_pm_table_with_limit(
         });
     }
 
+    let tdc_value_a = read_f32_sane(raw, layout.tdc_value_a, 0.0, 2000.0);
+    let raw_edc_value_a = read_f32_sane(raw, layout.edc_value_a, 0.0, 2000.0);
+    let edc_value_a = match (raw_edc_value_a, layout.edc_c0_scaling) {
+        (Some(raw_edc), Some(scaling)) => Some(scale_zen23_edc(
+            raw,
+            raw_edc,
+            tdc_value_a,
+            scaling,
+            physical_cores,
+        )),
+        (val, _) => val,
+    };
+
     Ok(TelemetrySnapshot {
         codename,
         table_version: version,
@@ -188,9 +259,9 @@ pub fn decode_pm_table_with_limit(
         ppt_limit_w: read_f32_sane(raw, layout.ppt_limit_w, 0.0, 2000.0),
         ppt_value_w: read_f32_sane(raw, layout.ppt_value_w, 0.0, 2000.0),
         tdc_limit_a: read_f32_sane(raw, layout.tdc_limit_a, 0.0, 2000.0),
-        tdc_value_a: read_f32_sane(raw, layout.tdc_value_a, 0.0, 2000.0),
+        tdc_value_a,
         edc_limit_a: read_f32_sane(raw, layout.edc_limit_a, 0.0, 2000.0),
-        edc_value_a: read_f32_sane(raw, layout.edc_value_a, 0.0, 2000.0),
+        edc_value_a,
         tctl_limit_c: read_f32_sane(raw, layout.tctl_limit_c, -40.0, 200.0),
         tctl_value_c: read_f32_sane(raw, layout.tctl_value_c, -40.0, 200.0),
         stapm_limit_w: read_f32_sane(raw, layout.stapm_limit_w, 0.0, 2000.0),
@@ -267,7 +338,13 @@ pub fn read_telemetry(
             capability: "pm_table_version",
             codename: hw.codename.display_name().to_string(),
         })?;
-    decode_pm_table_with_limit(hw.codename, version, &raw, max_size)
+    decode_pm_table_inner(
+        hw.codename,
+        version,
+        &raw,
+        max_size,
+        Some(hw.topology.physical_cores),
+    )
 }
 
 /// Dump raw PM table bytes to `out_path` (for offline reverse-engineering / bug reports).
