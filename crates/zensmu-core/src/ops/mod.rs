@@ -17,6 +17,49 @@ pub(crate) enum ExecOp {
     Dual(DualOpcode, SmuArgs),
 }
 
+pub(crate) fn require_dual_op(
+    op: Option<DualOpcode>,
+    capability: &'static str,
+    codename: &str,
+) -> Result<DualOpcode> {
+    op.ok_or_else(|| Error::UnsupportedCapability {
+        capability,
+        codename: codename.to_string(),
+    })
+}
+
+pub(crate) fn require_single_op(
+    op: Option<OpcodeSpec>,
+    capability: &'static str,
+    codename: &str,
+) -> Result<OpcodeSpec> {
+    op.ok_or_else(|| Error::UnsupportedCapability {
+        capability,
+        codename: codename.to_string(),
+    })
+}
+
+/// Queue a single-mailbox write operation into both `planned` and `exec_ops`.
+pub(crate) fn push_single_op(
+    planned: &mut Vec<PlannedOp>,
+    exec_ops: &mut Vec<ExecOp>,
+    op: OpcodeSpec,
+    args: SmuArgs,
+    description: String,
+    current: Option<String>,
+    target: String,
+) {
+    planned.push(PlannedOp {
+        description,
+        mailbox: op.mailbox,
+        opcode: op.opcode,
+        args,
+        current,
+        target,
+    });
+    exec_ops.push(ExecOp::Single(op, args));
+}
+
 /// Queue a dual-mailbox write operation into both the dry-run `planned` list and
 /// the executable `exec_ops` queue.
 pub(crate) fn push_dual_op(
@@ -36,6 +79,40 @@ pub(crate) fn push_dual_op(
         target,
     });
     exec_ops.push(ExecOp::Dual(op, args));
+}
+
+/// Validate an optional scalar limit field, check capability support, encode its
+/// SMU argument, and queue the dual-mailbox operation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn queue_dual_limit<F>(
+    planned: &mut Vec<PlannedOp>,
+    exec_ops: &mut Vec<ExecOp>,
+    value: Option<u32>,
+    op: Option<DualOpcode>,
+    capability: &'static str,
+    codename: &str,
+    validate: F,
+    encode: fn(u32) -> u32,
+    description: &str,
+    unit: &str,
+) -> Result<()>
+where
+    F: FnOnce(u32) -> Result<()>,
+{
+    let Some(val) = value else {
+        return Ok(());
+    };
+    let op = require_dual_op(op, capability, codename)?;
+    validate(val)?;
+    push_dual_op(
+        planned,
+        exec_ops,
+        op,
+        [encode(val), 0, 0, 0, 0, 0],
+        format!("{description} to {val} {unit}"),
+        format!("{val} {unit}"),
+    );
+    Ok(())
 }
 
 /// Health-check every distinct target mailbox once, then execute all queued operations

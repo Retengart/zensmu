@@ -483,31 +483,8 @@ impl DebugReport {
 }
 
 fn format_board_bios(sys: &SystemBoardInfo) -> String {
-    let mut board = String::new();
-    if let Some(ref vendor) = sys.board_vendor {
-        board.push_str(vendor);
-    }
-    if let Some(ref name) = sys.board_name {
-        if !board.is_empty() {
-            board.push(' ');
-        }
-        board.push_str(name);
-    }
-
-    let mut bios_parts = Vec::new();
-    if let Some(ref ver) = sys.bios_version {
-        bios_parts.push(format!("BIOS {ver}"));
-    }
-    if let Some(ref date) = sys.bios_date {
-        bios_parts.push(date.clone());
-    }
-
-    match (board.is_empty(), bios_parts.is_empty()) {
-        (false, false) => format!("{board} ({})", bios_parts.join(", ")),
-        (false, true) => board,
-        (true, false) => bios_parts.join(", "),
-        (true, true) => "unavailable".to_string(),
-    }
+    sys.format_parenthesized_bios(true)
+        .unwrap_or_else(|| "unavailable".to_string())
 }
 
 fn format_limit_value(

@@ -61,6 +61,16 @@ impl BenchWorkload {
         }
     }
 
+    /// Compact human-friendly label for UI tabs and pickers.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Mixed => "Mixed",
+            Self::Integer => "Integer",
+            Self::FloatingPoint => "FP",
+            Self::Cache => "Cache",
+        }
+    }
+
     /// Parse a workload name case-insensitively (`mixed`, `integer`/`int`,
     /// `floating-point`/`fp`/`float`, `cache`).
     pub fn parse(s: &str) -> Option<Self> {

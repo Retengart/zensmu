@@ -30,6 +30,68 @@ impl SystemBoardInfo {
             bios_date: read_trimmed_file(Path::new("/sys/devices/virtual/dmi/id/bios_date")),
         }
     }
+
+    /// Trimmed non-empty board vendor and model label with duplicate vendor prefixes removed.
+    pub fn board_label(&self) -> Option<String> {
+        let vendor = trimmed_non_empty(self.board_vendor.as_deref());
+        let name = trimmed_non_empty(self.board_name.as_deref());
+        match (vendor, name) {
+            (Some(v), Some(n)) => {
+                if n.to_ascii_lowercase().starts_with(&v.to_ascii_lowercase()) {
+                    Some(n.to_string())
+                } else {
+                    Some(format!("{v} {n}"))
+                }
+            }
+            (Some(v), None) => Some(v.to_string()),
+            (None, Some(n)) => Some(n.to_string()),
+            (None, None) => None,
+        }
+    }
+
+    /// Trimmed non-empty BIOS version string.
+    pub fn trimmed_bios_version(&self) -> Option<&str> {
+        trimmed_non_empty(self.bios_version.as_deref())
+    }
+
+    /// Trimmed non-empty BIOS date string.
+    pub fn trimmed_bios_date(&self) -> Option<&str> {
+        trimmed_non_empty(self.bios_date.as_deref())
+    }
+
+    /// Format a compact board & BIOS summary joined by `sep` (e.g. `" · "`).
+    pub fn format_summary(&self, sep: &str) -> Option<String> {
+        match (self.board_label(), self.trimmed_bios_version()) {
+            (Some(b), Some(v)) => Some(format!("{b}{sep}BIOS {v}")),
+            (Some(b), None) => Some(b),
+            (None, Some(v)) => Some(format!("BIOS {v}")),
+            (None, None) => None,
+        }
+    }
+
+    /// Format board & BIOS with parenthesized BIOS details (optionally including BIOS date).
+    pub fn format_parenthesized_bios(&self, include_date: bool) -> Option<String> {
+        let mut bios_parts = Vec::new();
+        if let Some(ver) = self.trimmed_bios_version() {
+            bios_parts.push(format!("BIOS {ver}"));
+        }
+        if include_date {
+            if let Some(date) = self.trimmed_bios_date() {
+                bios_parts.push(date.to_string());
+            }
+        }
+        let bios = (!bios_parts.is_empty()).then(|| bios_parts.join(", "));
+        match (self.board_label(), bios) {
+            (Some(b), Some(v)) => Some(format!("{b} ({v})")),
+            (Some(b), None) => Some(b),
+            (None, Some(v)) => Some(v),
+            (None, None) => None,
+        }
+    }
+}
+
+fn trimmed_non_empty(val: Option<&str>) -> Option<&str> {
+    val.map(str::trim).filter(|s| !s.is_empty())
 }
 
 pub(super) fn read_trimmed_file(path: &Path) -> Option<String> {

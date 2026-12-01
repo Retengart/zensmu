@@ -1,54 +1,68 @@
-use std::time::Duration;
-use zensmu_core::config::profile::{ApuProfile, PboProfile, Profile};
-use zensmu_core::error::Error;
-use zensmu_core::hw::identity::HardwareContext;
-use zensmu_core::ops::{apu::ApuSetRequest, pbo::PboSetRequest, pm_table};
-use zensmu_core::safety::snapshot::SmuStateSnapshot;
-use zensmu_core::session;
-use zensmu_core::transport::SmuTransport;
+//! Partial-apply rollback for PBO and APU power/thermal limits.
 
-#[derive(Default)]
-pub(super) struct LimitScope {
+use crate::config::profile::{ApuProfile, PboProfile, Profile};
+use crate::error::Error;
+use crate::hw::identity::HardwareContext;
+use crate::ops::{apu::ApuSetRequest, pbo::PboSetRequest, pm_table};
+use crate::safety::snapshot::SmuStateSnapshot;
+use crate::session;
+use crate::transport::SmuTransport;
+use std::time::Duration;
+
+fn pbo_profile_from_request(req: &PboSetRequest) -> PboProfile {
+    PboProfile {
+        ppt_w: req.ppt_w,
+        tdc_a: req.tdc_a,
+        edc_a: req.edc_a,
+        tctl_c: req.tctl_c,
+        scalar: req.scalar,
+        fmax_mhz: req.fmax_mhz,
+    }
+}
+
+fn apu_profile_from_request(req: &ApuSetRequest) -> ApuProfile {
+    ApuProfile {
+        stapm_w: req.stapm_w,
+        stapm_time_s: req.stapm_time_s,
+        fast_w: req.fast_w,
+        slow_w: req.slow_w,
+        slow_time_s: req.slow_time_s,
+        apu_slow_w: req.apu_slow_w,
+        tdc_soc_a: req.tdc_soc_a,
+        edc_soc_a: req.edc_soc_a,
+        apu_skin_temp_c: req.apu_skin_temp_c,
+        dgpu_skin_temp_c: req.dgpu_skin_temp_c,
+        power_mode: req.power_mode,
+    }
+}
+
+/// Set of requested PBO/APU limit changes eligible for partial-apply rollback.
+#[derive(Debug, Default, Clone)]
+pub struct LimitScope {
     pbo: PboProfile,
     apu: ApuProfile,
     other_settings: bool,
 }
 
 impl LimitScope {
-    pub(super) fn pbo(req: &PboSetRequest) -> Self {
+    /// Scope covering a single PBO limit request.
+    pub fn pbo(req: &PboSetRequest) -> Self {
         Self {
-            pbo: PboProfile {
-                ppt_w: req.ppt_w,
-                tdc_a: req.tdc_a,
-                edc_a: req.edc_a,
-                tctl_c: req.tctl_c,
-                scalar: req.scalar,
-                fmax_mhz: req.fmax_mhz,
-            },
+            pbo: pbo_profile_from_request(req),
             ..Self::default()
         }
     }
 
-    pub(super) fn apu(req: &ApuSetRequest) -> Self {
+    /// Scope covering a single APU DPTC limit request.
+    pub fn apu(req: &ApuSetRequest) -> Self {
         Self {
-            apu: ApuProfile {
-                stapm_w: req.stapm_w,
-                stapm_time_s: req.stapm_time_s,
-                fast_w: req.fast_w,
-                slow_w: req.slow_w,
-                slow_time_s: req.slow_time_s,
-                apu_slow_w: req.apu_slow_w,
-                tdc_soc_a: req.tdc_soc_a,
-                edc_soc_a: req.edc_soc_a,
-                apu_skin_temp_c: req.apu_skin_temp_c,
-                dgpu_skin_temp_c: req.dgpu_skin_temp_c,
-                power_mode: req.power_mode,
-            },
+            apu: apu_profile_from_request(req),
             ..Self::default()
         }
     }
 
-    pub(super) fn profile(profile: &Profile) -> Self {
+    /// Scope covering a declarative profile apply.
+    pub fn profile(profile: &Profile) -> Self {
         Self {
             pbo: profile.pbo.clone().unwrap_or_default(),
             apu: profile.apu.clone().unwrap_or_default(),
@@ -56,7 +70,22 @@ impl LimitScope {
         }
     }
 
-    pub(super) fn recover(
+    /// Scope covering a staged TUI/interactive batch with optional PBO, APU, and curve changes.
+    pub fn staged(
+        pbo: Option<&PboSetRequest>,
+        apu: Option<&ApuSetRequest>,
+        other_settings: bool,
+    ) -> Self {
+        Self {
+            pbo: pbo.map(pbo_profile_from_request).unwrap_or_default(),
+            apu: apu.map(apu_profile_from_request).unwrap_or_default(),
+            other_settings,
+        }
+    }
+
+    /// Compare `before` against settled live readback, restore any requested limits
+    /// known to have changed, and wrap `source` in [`Error::LimitApplyFailed`].
+    pub fn recover(
         &self,
         transport: &dyn SmuTransport,
         hw: &HardwareContext,
@@ -227,7 +256,7 @@ impl LimitScope {
 fn settled_snapshot(
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
-) -> zensmu_core::Result<SmuStateSnapshot> {
+) -> crate::Result<SmuStateSnapshot> {
     if hw.driver.has_pm_table {
         // Trigger a refresh and leave time for the firmware to publish the update.
         // On chunked tables the driver can hold a snapshot for a second.

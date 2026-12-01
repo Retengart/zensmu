@@ -566,10 +566,5 @@ fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn format_pair(avg: Option<f32>, peak: Option<f32>, decimals: usize, unit: &str) -> String {
-    match (avg, peak) {
-        (Some(a), Some(p)) => format!("{a:.decimals$}/{p:.decimals$} {unit}"),
-        (Some(a), None) => format!("{a:.decimals$} {unit}"),
-        (None, Some(p)) => format!("{p:.decimals$} {unit}"),
-        (None, None) => "—".into(),
-    }
+    zensmu_core::fmt::format_opt_pair(avg, peak, decimals, "/", unit, "—")
 }

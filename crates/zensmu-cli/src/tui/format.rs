@@ -41,22 +41,12 @@ pub(crate) fn adjust_interval_ms(current_ms: u64, increase: bool) -> u64 {
 
 /// Compute a safe normalized gauge ratio in `0.0..=1.0`.
 pub(crate) fn gauge_ratio(value: Option<f32>, limit: Option<f32>) -> f64 {
-    match (value, limit) {
-        (Some(v), Some(lim)) if v.is_finite() && lim.is_finite() && lim > 0.0 => {
-            f64::from((v / lim).clamp(0.0, 1.0))
-        }
-        _ => 0.0,
-    }
+    zensmu_core::fmt::gauge_ratio(value, limit)
 }
 
 /// Compute gauge percentage (`0..=100+` rounded, or `None` if unavailable).
 pub(crate) fn gauge_percent(value: Option<f32>, limit: Option<f32>) -> Option<u16> {
-    match (value, limit) {
-        (Some(v), Some(lim)) if v.is_finite() && lim.is_finite() && lim > 0.0 => {
-            Some(((v / lim) * 100.0).max(0.0).round().min(999.0) as u16)
-        }
-        _ => None,
-    }
+    zensmu_core::fmt::gauge_percent(value, limit)
 }
 
 /// Color-code a normalized utilization ratio: green (<65%), yellow (65..85%), red (>=85%).
@@ -103,11 +93,7 @@ pub(crate) fn margin_color(margin: i16) -> Color {
 }
 
 pub(crate) fn format_signed_margin(margin: i16) -> String {
-    if margin > 0 {
-        format!("+{margin}")
-    } else {
-        format!("{margin}")
-    }
+    zensmu_core::fmt::format_signed(i32::from(margin))
 }
 
 pub(crate) fn format_opt_f32(val: Option<f32>, decimals: usize, unit: &str) -> String {
@@ -145,28 +131,14 @@ pub(crate) fn format_gauge_readout(value: Option<f32>, limit: Option<f32>, unit:
 }
 
 pub(crate) fn format_clock_ratio(uclk: Option<f32>, mclk: Option<f32>) -> Option<&'static str> {
-    let (u, m) = (uclk?, mclk?);
-    if !u.is_finite() || !m.is_finite() || u <= 0.0 || m <= 0.0 {
-        return None;
-    }
-    let r = m / u;
-    if (r - 1.0).abs() < 0.05 {
-        Some("1:1 sync")
-    } else if (r - 2.0).abs() < 0.08 {
-        Some("1:2 div")
-    } else {
-        None
-    }
+    zensmu_core::fmt::format_clock_ratio(uclk, mclk)
 }
 
 pub(crate) fn format_linux_cpus(cpus: &[u32]) -> String {
     if cpus.is_empty() {
         return "—".to_string();
     }
-    cpus.iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
+    zensmu_core::fmt::format_cpu_list(cpus)
 }
 
 /// Render a centered bidirectional ASCII/Unicode bar for Curve Optimizer margin.

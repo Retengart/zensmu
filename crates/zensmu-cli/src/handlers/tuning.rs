@@ -1,6 +1,5 @@
 //! Curve Optimizer, Curve Shaper, PBO, and APU tuning command handlers.
 
-use super::limit_rollback::LimitScope;
 use super::mutation::{execute_limit_mutation, execute_mutation};
 use super::{parse_confirm_secs, probe_hw, state_dir, CliOutcome};
 use crate::commands::{ApuAction, Cli, CoAction, PboAction, ShaperAction};
@@ -16,6 +15,7 @@ use zensmu_core::ops::pm_table;
 use zensmu_core::ops::shaper;
 use zensmu_core::safety::bounds;
 use zensmu_core::safety::snapshot::SnapshotStore;
+use zensmu_core::session::LimitScope;
 use zensmu_core::transport::SmuTransport;
 use zensmu_core::types::{CurveShaperState, FreqTier, PlannedOp, ShaperTierMargins, TempBand};
 

@@ -1,7 +1,11 @@
 //! High-level transactional SMU session helpers shared by CLI, TUI, and GUI:
 //! snapshot capture, rollback/restore, and validated declarative profile application.
 
-use crate::config::profile::Profile;
+mod rollback;
+
+pub use rollback::LimitScope;
+
+use crate::config::profile::{ApuProfile, PboProfile, Profile};
 use crate::error::Result;
 use crate::hw::identity::HardwareContext;
 use crate::ops::{apu, co, pbo, pm_table, shaper};
@@ -41,6 +45,55 @@ fn cap_if<T>(supported: bool, val: Option<T>) -> Option<T> {
         val
     } else {
         None
+    }
+}
+
+fn build_pbo_request(
+    desired: &PboProfile,
+    live_telem: Option<&pm_table::TelemetrySnapshot>,
+    live_pbo: Option<&pbo::PboStatus>,
+) -> pbo::PboSetRequest {
+    pbo::PboSetRequest {
+        ppt_w: skip_unchanged_u32(desired.ppt_w, live_telem.and_then(|t| t.ppt_limit_w)),
+        tdc_a: skip_unchanged_u32(desired.tdc_a, live_telem.and_then(|t| t.tdc_limit_a)),
+        edc_a: skip_unchanged_u32(desired.edc_a, live_telem.and_then(|t| t.edc_limit_a)),
+        tctl_c: skip_unchanged_u32(desired.tctl_c, live_telem.and_then(|t| t.tctl_limit_c)),
+        scalar: skip_unchanged_scalar(desired.scalar, live_pbo.and_then(|p| p.scalar)),
+        fmax_mhz: skip_unchanged_exact(desired.fmax_mhz, live_pbo.and_then(|p| p.fmax_mhz)),
+    }
+}
+
+fn build_apu_request(
+    desired: &ApuProfile,
+    live_telem: Option<&pm_table::TelemetrySnapshot>,
+) -> apu::ApuSetRequest {
+    apu::ApuSetRequest {
+        stapm_w: skip_unchanged_u32(desired.stapm_w, live_telem.and_then(|t| t.stapm_limit_w)),
+        stapm_time_s: desired.stapm_time_s,
+        fast_w: skip_unchanged_u32(desired.fast_w, live_telem.and_then(|t| t.ppt_limit_w)),
+        slow_w: skip_unchanged_u32(desired.slow_w, live_telem.and_then(|t| t.slow_limit_w)),
+        slow_time_s: desired.slow_time_s,
+        apu_slow_w: skip_unchanged_u32(
+            desired.apu_slow_w,
+            live_telem.and_then(|t| t.apu_slow_limit_w),
+        ),
+        tdc_soc_a: skip_unchanged_u32(
+            desired.tdc_soc_a,
+            live_telem.and_then(|t| t.tdc_soc_limit_a),
+        ),
+        edc_soc_a: skip_unchanged_u32(
+            desired.edc_soc_a,
+            live_telem.and_then(|t| t.edc_soc_limit_a),
+        ),
+        apu_skin_temp_c: skip_unchanged_u32(
+            desired.apu_skin_temp_c,
+            live_telem.and_then(|t| t.apu_skin_temp_limit_c),
+        ),
+        dgpu_skin_temp_c: skip_unchanged_u32(
+            desired.dgpu_skin_temp_c,
+            live_telem.and_then(|t| t.dgpu_skin_temp_limit_c),
+        ),
+        power_mode: desired.power_mode,
     }
 }
 
@@ -158,96 +211,32 @@ pub fn apply_snapshot(
                 .clamp(PBO_SCALAR_MIN as f32, PBO_SCALAR_MAX as f32) as u32
         });
 
-    let pbo_req = pbo::PboSetRequest {
-        ppt_w: cap_if(
-            caps.set_ppt.is_some(),
-            skip_unchanged_u32(snap.ppt_w, live_telem.as_ref().and_then(|t| t.ppt_limit_w)),
-        ),
-        tdc_a: cap_if(
-            caps.set_tdc.is_some(),
-            skip_unchanged_u32(snap.tdc_a, live_telem.as_ref().and_then(|t| t.tdc_limit_a)),
-        ),
-        edc_a: cap_if(
-            caps.set_edc.is_some(),
-            skip_unchanged_u32(snap.edc_a, live_telem.as_ref().and_then(|t| t.edc_limit_a)),
-        ),
-        tctl_c: cap_if(
-            caps.set_tctl.is_some(),
-            skip_unchanged_u32(
-                snap.tctl_c,
-                live_telem.as_ref().and_then(|t| t.tctl_limit_c),
-            ),
-        ),
-        scalar: cap_if(
-            caps.set_pbo_scalar.is_some(),
-            skip_unchanged_scalar(desired_scalar, live_pbo.as_ref().and_then(|p| p.scalar)),
-        ),
-        fmax_mhz: cap_if(
-            caps.set_fmax.is_some(),
-            skip_unchanged_exact(snap.fmax_mhz, live_pbo.as_ref().and_then(|p| p.fmax_mhz)),
-        ),
+    let pbo_desired = PboProfile {
+        ppt_w: cap_if(caps.set_ppt.is_some(), snap.ppt_w),
+        tdc_a: cap_if(caps.set_tdc.is_some(), snap.tdc_a),
+        edc_a: cap_if(caps.set_edc.is_some(), snap.edc_a),
+        tctl_c: cap_if(caps.set_tctl.is_some(), snap.tctl_c),
+        scalar: cap_if(caps.set_pbo_scalar.is_some(), desired_scalar),
+        fmax_mhz: cap_if(caps.set_fmax.is_some(), snap.fmax_mhz),
     };
+    let pbo_req = build_pbo_request(&pbo_desired, live_telem.as_ref(), live_pbo.as_ref());
     if !pbo_req.is_empty() {
         // Restoring a captured hardware snapshot permits BIOS-configured baseline limits.
         ops.extend(pbo::set_pbo(transport, hw, &pbo_req, true, dry_run)?);
     }
 
     if hw.codename.is_apu() {
-        let apu_req = apu::ApuSetRequest {
-            stapm_w: cap_if(
-                caps.set_stapm_limit.is_some(),
-                skip_unchanged_u32(
-                    snap.stapm_w,
-                    live_telem.as_ref().and_then(|t| t.stapm_limit_w),
-                ),
-            ),
-            stapm_time_s: None,
-            fast_w: None,
-            slow_w: cap_if(
-                caps.set_slow_limit.is_some(),
-                skip_unchanged_u32(
-                    snap.slow_w,
-                    live_telem.as_ref().and_then(|t| t.slow_limit_w),
-                ),
-            ),
-            slow_time_s: None,
-            apu_slow_w: cap_if(
-                caps.set_apu_slow_limit.is_some(),
-                skip_unchanged_u32(
-                    snap.apu_slow_w,
-                    live_telem.as_ref().and_then(|t| t.apu_slow_limit_w),
-                ),
-            ),
-            tdc_soc_a: cap_if(
-                caps.set_tdc_soc.is_some(),
-                skip_unchanged_u32(
-                    snap.tdc_soc_a,
-                    live_telem.as_ref().and_then(|t| t.tdc_soc_limit_a),
-                ),
-            ),
-            edc_soc_a: cap_if(
-                caps.set_edc_soc.is_some(),
-                skip_unchanged_u32(
-                    snap.edc_soc_a,
-                    live_telem.as_ref().and_then(|t| t.edc_soc_limit_a),
-                ),
-            ),
-            apu_skin_temp_c: cap_if(
-                caps.set_apu_skin_temp.is_some(),
-                skip_unchanged_u32(
-                    snap.apu_skin_temp_c,
-                    live_telem.as_ref().and_then(|t| t.apu_skin_temp_limit_c),
-                ),
-            ),
-            dgpu_skin_temp_c: cap_if(
-                caps.set_dgpu_skin_temp.is_some(),
-                skip_unchanged_u32(
-                    snap.dgpu_skin_temp_c,
-                    live_telem.as_ref().and_then(|t| t.dgpu_skin_temp_limit_c),
-                ),
-            ),
-            power_mode: None,
+        let apu_desired = ApuProfile {
+            stapm_w: cap_if(caps.set_stapm_limit.is_some(), snap.stapm_w),
+            slow_w: cap_if(caps.set_slow_limit.is_some(), snap.slow_w),
+            apu_slow_w: cap_if(caps.set_apu_slow_limit.is_some(), snap.apu_slow_w),
+            tdc_soc_a: cap_if(caps.set_tdc_soc.is_some(), snap.tdc_soc_a),
+            edc_soc_a: cap_if(caps.set_edc_soc.is_some(), snap.edc_soc_a),
+            apu_skin_temp_c: cap_if(caps.set_apu_skin_temp.is_some(), snap.apu_skin_temp_c),
+            dgpu_skin_temp_c: cap_if(caps.set_dgpu_skin_temp.is_some(), snap.dgpu_skin_temp_c),
+            ..ApuProfile::default()
         };
+        let apu_req = build_apu_request(&apu_desired, live_telem.as_ref());
         if !apu_req.is_empty() {
             ops.extend(apu::set_apu(transport, hw, &apu_req, true, dry_run)?);
         }
@@ -340,32 +329,7 @@ pub fn apply_profile(
             )
         };
 
-        let req = pbo::PboSetRequest {
-            ppt_w: skip_unchanged_u32(
-                pbo_prof.ppt_w,
-                live_telem.as_ref().and_then(|t| t.ppt_limit_w),
-            ),
-            tdc_a: skip_unchanged_u32(
-                pbo_prof.tdc_a,
-                live_telem.as_ref().and_then(|t| t.tdc_limit_a),
-            ),
-            edc_a: skip_unchanged_u32(
-                pbo_prof.edc_a,
-                live_telem.as_ref().and_then(|t| t.edc_limit_a),
-            ),
-            tctl_c: skip_unchanged_u32(
-                pbo_prof.tctl_c,
-                live_telem.as_ref().and_then(|t| t.tctl_limit_c),
-            ),
-            scalar: skip_unchanged_scalar(
-                pbo_prof.scalar,
-                live_pbo.as_ref().and_then(|p| p.scalar),
-            ),
-            fmax_mhz: skip_unchanged_exact(
-                pbo_prof.fmax_mhz,
-                live_pbo.as_ref().and_then(|p| p.fmax_mhz),
-            ),
-        };
+        let req = build_pbo_request(pbo_prof, live_telem.as_ref(), live_pbo.as_ref());
         if !req.is_empty() {
             ops.extend(pbo::set_pbo(transport, hw, &req, allow_extreme, dry_run)?);
         }
@@ -378,43 +342,7 @@ pub fn apply_profile(
         } else {
             pm_table::read_telemetry(transport, hw).ok()
         };
-        let req = apu::ApuSetRequest {
-            stapm_w: skip_unchanged_u32(
-                apu_prof.stapm_w,
-                live_telem.as_ref().and_then(|t| t.stapm_limit_w),
-            ),
-            stapm_time_s: apu_prof.stapm_time_s,
-            fast_w: skip_unchanged_u32(
-                apu_prof.fast_w,
-                live_telem.as_ref().and_then(|t| t.ppt_limit_w),
-            ),
-            slow_w: skip_unchanged_u32(
-                apu_prof.slow_w,
-                live_telem.as_ref().and_then(|t| t.slow_limit_w),
-            ),
-            slow_time_s: apu_prof.slow_time_s,
-            apu_slow_w: skip_unchanged_u32(
-                apu_prof.apu_slow_w,
-                live_telem.as_ref().and_then(|t| t.apu_slow_limit_w),
-            ),
-            tdc_soc_a: skip_unchanged_u32(
-                apu_prof.tdc_soc_a,
-                live_telem.as_ref().and_then(|t| t.tdc_soc_limit_a),
-            ),
-            edc_soc_a: skip_unchanged_u32(
-                apu_prof.edc_soc_a,
-                live_telem.as_ref().and_then(|t| t.edc_soc_limit_a),
-            ),
-            apu_skin_temp_c: skip_unchanged_u32(
-                apu_prof.apu_skin_temp_c,
-                live_telem.as_ref().and_then(|t| t.apu_skin_temp_limit_c),
-            ),
-            dgpu_skin_temp_c: skip_unchanged_u32(
-                apu_prof.dgpu_skin_temp_c,
-                live_telem.as_ref().and_then(|t| t.dgpu_skin_temp_limit_c),
-            ),
-            power_mode: apu_prof.power_mode,
-        };
+        let req = build_apu_request(apu_prof, live_telem.as_ref());
         if !req.is_empty() {
             ops.extend(apu::set_apu(transport, hw, &req, allow_extreme, dry_run)?);
         }

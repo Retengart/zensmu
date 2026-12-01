@@ -4,6 +4,7 @@ pub mod bench;
 pub mod config;
 pub mod driver;
 pub mod error;
+pub mod fmt;
 pub mod hw;
 pub mod metrics;
 pub mod ops;

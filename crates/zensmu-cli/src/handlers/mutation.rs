@@ -1,6 +1,5 @@
 //! Shared transactional mutation, snapshot capture, and dead-man's switch confirmation helpers.
 
-use super::limit_rollback::LimitScope;
 use super::signal::{install_sigint_handler, INTERRUPTED};
 use super::{state_dir, CliOutcome};
 use crate::commands::Cli;
@@ -11,7 +10,7 @@ use std::time::{Duration, Instant};
 use zensmu_core::error::{Error, Result};
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::safety::snapshot::{SmuStateSnapshot, SnapshotStore};
-use zensmu_core::session;
+use zensmu_core::session::{self, LimitScope};
 use zensmu_core::transport::SmuTransport;
 use zensmu_core::types::PlannedOp;
 

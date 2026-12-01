@@ -12,7 +12,7 @@ use zensmu_core::ops::pbo::{self, PboSetRequest};
 use zensmu_core::ops::shaper;
 use zensmu_core::safety::guard::BootLoopGuard;
 use zensmu_core::safety::persist;
-use zensmu_core::session;
+use zensmu_core::session::{self, LimitScope};
 use zensmu_core::transport::SmuTransport;
 use zensmu_core::types::{FreqTier, ShaperTierMargins};
 
@@ -217,9 +217,10 @@ impl App {
         }
 
         // Capture pre-change snapshot and persist boot-baseline + last-state best-effort
-        if let Ok(pre) = session::capture_snapshot(transport, hw) {
-            let _ = self.snapshot_store.ensure_boot_baseline(&pre);
-            let _ = self.snapshot_store.save_last_state(&pre);
+        let pre_snap = session::capture_snapshot(transport, hw).ok();
+        if let Some(ref pre) = pre_snap {
+            let _ = self.snapshot_store.ensure_boot_baseline(pre);
+            let _ = self.snapshot_store.save_last_state(pre);
         }
 
         let exec_res: zensmu_core::Result<usize> = match &modal.action {
@@ -240,7 +241,20 @@ impl App {
                 pbo.as_ref(),
                 apu.as_ref(),
                 modal.allow_extreme,
-            ),
+            )
+            .map_err(|err| match (&pre_snap, err) {
+                // Keep HardwareClamped unwrapped in TUI so board_caps discovery banner stays intact.
+                (_, err @ Error::HardwareClamped { .. }) => err,
+                (Some(before), err) => {
+                    let has_curve = co_all.is_some()
+                        || !co_cores.is_empty()
+                        || co_igpu.is_some()
+                        || !shaper_tiers.is_empty();
+                    LimitScope::staged(pbo.as_ref(), apu.as_ref(), has_curve)
+                        .recover(transport, hw, before, err)
+                }
+                (None, err) => err,
+            }),
             ConfirmAction::Rollback(snap) | ConfirmAction::ResetBootBaseline(snap) => {
                 session::apply_snapshot(transport, hw, snap, true, false).map(|ops| ops.len())
             }

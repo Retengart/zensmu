@@ -13,11 +13,7 @@ pub(super) const RULE_EQ_60: &str = "===========================================
 const BOARD_VRM_CAP_NOTE: &str = "BIOS PBO Limits / VRM firmware may cap PPT/TDC/EDC.";
 
 pub(super) fn format_signed(v: i32) -> String {
-    if v > 0 {
-        format!("+{v}")
-    } else {
-        v.to_string()
-    }
+    zensmu_core::fmt::format_signed(v)
 }
 
 pub fn format_signed_i16(v: i16) -> String {
@@ -29,10 +25,7 @@ pub fn format_signed_i8(v: i8) -> String {
 }
 
 pub fn format_cpu_list(cpus: &[u32]) -> String {
-    cpus.iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
+    zensmu_core::fmt::format_cpu_list(cpus)
 }
 
 pub(crate) fn detected_board_info() -> &'static SystemBoardInfo {
@@ -41,50 +34,9 @@ pub(crate) fn detected_board_info() -> &'static SystemBoardInfo {
 }
 
 pub(crate) fn format_board_vrm_note(info: &SystemBoardInfo) -> String {
-    let mut name_parts = Vec::new();
-    if let Some(vendor) = info
-        .board_vendor
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        name_parts.push(vendor);
-    }
-    if let Some(board) = info
-        .board_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let dup_vendor = name_parts.first().is_some_and(|v| {
-            board
-                .to_ascii_lowercase()
-                .starts_with(&v.to_ascii_lowercase())
-        });
-        if dup_vendor {
-            name_parts.clear();
-        }
-        name_parts.push(board);
-    }
-    let bios = info
-        .bios_version
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let mut label = name_parts.join(" ");
-    if let Some(ver) = bios {
-        if label.is_empty() {
-            label = format!("BIOS {ver}");
-        } else {
-            label.push_str(&format!(" (BIOS {ver})"));
-        }
-    }
-
-    if label.is_empty() {
-        format!("Board: {BOARD_VRM_CAP_NOTE}")
-    } else {
-        format!("Board: {label} — {BOARD_VRM_CAP_NOTE}")
+    match info.format_parenthesized_bios(false) {
+        Some(label) => format!("Board: {label} — {BOARD_VRM_CAP_NOTE}"),
+        None => format!("Board: {BOARD_VRM_CAP_NOTE}"),
     }
 }
 
@@ -571,27 +523,29 @@ pub fn format_sweep_report(report: &SweepReport) -> String {
         for r in &report.results {
             let co_label = if r.co_margin == 0 {
                 "0 (stock)".to_string()
-            } else if r.co_margin > 0 {
-                format!("+{}", r.co_margin)
             } else {
-                r.co_margin.to_string()
+                format_signed(r.co_margin)
             };
-            let temp = match (r.peak_temp_c, r.avg_temp_c) {
-                (Some(p), Some(a)) => format!("{p:.1} / {a:.1} °C"),
-                (Some(p), None) => format!("{p:.1} °C"),
-                (None, Some(a)) => format!("{a:.1} °C"),
-                (None, None) => "n/a".into(),
-            };
+            let temp = zensmu_core::fmt::format_opt_pair(
+                r.peak_temp_c,
+                r.avg_temp_c,
+                1,
+                " / ",
+                "°C",
+                "n/a",
+            );
             let clk = r
                 .avg_all_core_mhz
                 .map(|m| format!("{m:.0} MHz"))
                 .unwrap_or_else(|| "n/a".into());
-            let pwr = match (r.peak_power_w, r.avg_power_w) {
-                (Some(p), Some(a)) => format!("{p:.1} / {a:.1} W"),
-                (Some(p), None) => format!("{p:.1} W"),
-                (None, Some(a)) => format!("{a:.1} W"),
-                (None, None) => "n/a".into(),
-            };
+            let pwr = zensmu_core::fmt::format_opt_pair(
+                r.peak_power_w,
+                r.avg_power_w,
+                1,
+                " / ",
+                "W",
+                "n/a",
+            );
             let mce = format!("{}/{}", r.mce_delta_corrected, r.mce_delta_uncorrected);
             let _ = writeln!(
                 out,

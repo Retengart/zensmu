@@ -1,6 +1,5 @@
 //! Profile save, load, validate, diff, list, and guard-clear handlers.
 
-use super::limit_rollback::LimitScope;
 use super::mutation::{
     capture_and_store_snapshots, confirm_before_write, emit_mutation,
     wait_for_confirmation_or_rollback,
@@ -20,7 +19,7 @@ use zensmu_core::config::profile::Profile;
 use zensmu_core::error::{Error, Result};
 use zensmu_core::safety::guard::BootLoopGuard;
 use zensmu_core::safety::snapshot::SnapshotStore;
-use zensmu_core::session;
+use zensmu_core::session::{self, LimitScope};
 use zensmu_core::transport::SmuTransport;
 
 // ============================================================================

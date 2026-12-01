@@ -1,9 +1,10 @@
 //! Mobile APU Dynamic Power and Thermal Configuration (DPTC) SMU controls.
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::hw::identity::HardwareContext;
 use crate::ops::{
-    execute_ops, push_dual_op, verify_pm_limits, verify_pm_limits_with_retry, ExecOp,
+    execute_ops, push_single_op, queue_dual_limit, require_single_op, verify_pm_limits,
+    verify_pm_limits_with_retry,
 };
 use crate::safety::bounds;
 use crate::transport::SmuTransport;
@@ -77,205 +78,135 @@ pub fn set_apu(
     dry_run: bool,
 ) -> Result<Vec<PlannedOp>> {
     let caps = &hw.capabilities;
-    let codename = hw.codename.display_name().to_string();
+    let codename = hw.codename.display_name();
+    let is_apu = hw.codename.is_apu();
+    let to_milli = |v: u32| v.saturating_mul(1000);
+    // AMD APU skin temp uses Q8.8 fixed-point encoding (temp_c << 8).
+    let to_q8_8 = |v: u32| v << 8;
 
     let mut planned = Vec::new();
     let mut exec_ops = Vec::new();
 
-    if let Some(stapm_w) = req.stapm_w {
-        let op = caps
-            .set_stapm_limit
-            .ok_or_else(|| Error::UnsupportedCapability {
-                capability: "set_stapm_limit",
-                codename: codename.clone(),
-            })?;
-        bounds::validate_apu_watts("apu.stapm_w", stapm_w, allow_extreme)?;
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [stapm_w.saturating_mul(1000), 0, 0, 0, 0, 0],
-            format!("Set APU STAPM limit to {stapm_w} W"),
-            format!("{stapm_w} W"),
-        );
-    }
-
-    if let Some(stapm_time_s) = req.stapm_time_s {
-        let op = caps
-            .set_stapm_time
-            .ok_or_else(|| Error::UnsupportedCapability {
-                capability: "set_stapm_time",
-                codename: codename.clone(),
-            })?;
-        bounds::validate_apu_time_secs("apu.stapm_time_s", stapm_time_s)?;
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [stapm_time_s, 0, 0, 0, 0, 0],
-            format!("Set APU STAPM time constant to {stapm_time_s} s"),
-            format!("{stapm_time_s} s"),
-        );
-    }
-
-    if let Some(fast_w) = req.fast_w {
-        if !hw.codename.is_apu() {
-            return Err(Error::UnsupportedCapability {
-                capability: "set_apu_fast_limit",
-                codename: codename.clone(),
-            });
-        }
-        let op = caps.set_ppt.ok_or_else(|| Error::UnsupportedCapability {
-            capability: "set_apu_fast_limit",
-            codename: codename.clone(),
-        })?;
-        bounds::validate_apu_fast_watts("apu.fast_w", fast_w, allow_extreme)?;
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [fast_w.saturating_mul(1000), 0, 0, 0, 0, 0],
-            format!("Set APU Fast PPT limit to {fast_w} W"),
-            format!("{fast_w} W"),
-        );
-    }
-
-    if let Some(slow_w) = req.slow_w {
-        if !hw.codename.is_apu() {
-            return Err(Error::UnsupportedCapability {
-                capability: "set_slow_limit",
-                codename: codename.clone(),
-            });
-        }
-        let op = caps
-            .set_slow_limit
-            .ok_or_else(|| Error::UnsupportedCapability {
-                capability: "set_slow_limit",
-                codename: codename.clone(),
-            })?;
-        bounds::validate_apu_watts("apu.slow_w", slow_w, allow_extreme)?;
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [slow_w.saturating_mul(1000), 0, 0, 0, 0, 0],
-            format!("Set APU Slow PPT limit to {slow_w} W"),
-            format!("{slow_w} W"),
-        );
-    }
-
-    if let Some(slow_time_s) = req.slow_time_s {
-        let op = caps
-            .set_slow_time
-            .ok_or_else(|| Error::UnsupportedCapability {
-                capability: "set_slow_time",
-                codename: codename.clone(),
-            })?;
-        bounds::validate_apu_time_secs("apu.slow_time_s", slow_time_s)?;
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [slow_time_s, 0, 0, 0, 0, 0],
-            format!("Set APU Slow PPT time constant to {slow_time_s} s"),
-            format!("{slow_time_s} s"),
-        );
-    }
-
-    if let Some(apu_slow_w) = req.apu_slow_w {
-        let op = caps
-            .set_apu_slow_limit
-            .ok_or_else(|| Error::UnsupportedCapability {
-                capability: "set_apu_slow_limit",
-                codename: codename.clone(),
-            })?;
-        bounds::validate_apu_watts("apu.apu_slow_w", apu_slow_w, allow_extreme)?;
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [apu_slow_w.saturating_mul(1000), 0, 0, 0, 0, 0],
-            format!("Set APU-only Slow PPT limit to {apu_slow_w} W"),
-            format!("{apu_slow_w} W"),
-        );
-    }
-
-    if let Some(tdc_soc_a) = req.tdc_soc_a {
-        let op = caps
-            .set_tdc_soc
-            .ok_or_else(|| Error::UnsupportedCapability {
-                capability: "set_tdc_soc",
-                codename: codename.clone(),
-            })?;
-        bounds::validate_apu_soc_tdc_amps("apu.tdc_soc_a", tdc_soc_a, allow_extreme)?;
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [tdc_soc_a.saturating_mul(1000), 0, 0, 0, 0, 0],
-            format!("Set APU SoC TDC limit to {tdc_soc_a} A"),
-            format!("{tdc_soc_a} A"),
-        );
-    }
-
-    if let Some(edc_soc_a) = req.edc_soc_a {
-        let op = caps
-            .set_edc_soc
-            .ok_or_else(|| Error::UnsupportedCapability {
-                capability: "set_edc_soc",
-                codename: codename.clone(),
-            })?;
-        bounds::validate_apu_soc_edc_amps("apu.edc_soc_a", edc_soc_a, allow_extreme)?;
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [edc_soc_a.saturating_mul(1000), 0, 0, 0, 0, 0],
-            format!("Set APU SoC EDC limit to {edc_soc_a} A"),
-            format!("{edc_soc_a} A"),
-        );
-    }
-
-    if let Some(apu_skin_temp_c) = req.apu_skin_temp_c {
-        let op = caps
-            .set_apu_skin_temp
-            .ok_or_else(|| Error::UnsupportedCapability {
-                capability: "set_apu_skin_temp",
-                codename: codename.clone(),
-            })?;
-        bounds::validate_skin_temp_celsius("apu.apu_skin_temp_c", apu_skin_temp_c, allow_extreme)?;
-        // AMD APU skin temp uses Q8.8 fixed-point encoding (temp_c << 8).
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [apu_skin_temp_c << 8, 0, 0, 0, 0, 0],
-            format!("Set APU skin temperature limit to {apu_skin_temp_c} C"),
-            format!("{apu_skin_temp_c} C"),
-        );
-    }
-
-    if let Some(dgpu_skin_temp_c) = req.dgpu_skin_temp_c {
-        let op = caps
-            .set_dgpu_skin_temp
-            .ok_or_else(|| Error::UnsupportedCapability {
-                capability: "set_dgpu_skin_temp",
-                codename: codename.clone(),
-            })?;
-        bounds::validate_skin_temp_celsius(
-            "apu.dgpu_skin_temp_c",
-            dgpu_skin_temp_c,
-            allow_extreme,
-        )?;
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [dgpu_skin_temp_c << 8, 0, 0, 0, 0, 0],
-            format!("Set dGPU skin temperature limit to {dgpu_skin_temp_c} C"),
-            format!("{dgpu_skin_temp_c} C"),
-        );
-    }
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.stapm_w,
+        caps.set_stapm_limit,
+        "set_stapm_limit",
+        codename,
+        |v| bounds::validate_apu_watts("apu.stapm_w", v, allow_extreme),
+        to_milli,
+        "Set APU STAPM limit",
+        "W",
+    )?;
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.stapm_time_s,
+        caps.set_stapm_time,
+        "set_stapm_time",
+        codename,
+        |v| bounds::validate_apu_time_secs("apu.stapm_time_s", v),
+        |v| v,
+        "Set APU STAPM time constant",
+        "s",
+    )?;
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.fast_w,
+        is_apu.then_some(caps.set_ppt).flatten(),
+        "set_apu_fast_limit",
+        codename,
+        |v| bounds::validate_apu_fast_watts("apu.fast_w", v, allow_extreme),
+        to_milli,
+        "Set APU Fast PPT limit",
+        "W",
+    )?;
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.slow_w,
+        is_apu.then_some(caps.set_slow_limit).flatten(),
+        "set_slow_limit",
+        codename,
+        |v| bounds::validate_apu_watts("apu.slow_w", v, allow_extreme),
+        to_milli,
+        "Set APU Slow PPT limit",
+        "W",
+    )?;
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.slow_time_s,
+        caps.set_slow_time,
+        "set_slow_time",
+        codename,
+        |v| bounds::validate_apu_time_secs("apu.slow_time_s", v),
+        |v| v,
+        "Set APU Slow PPT time constant",
+        "s",
+    )?;
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.apu_slow_w,
+        caps.set_apu_slow_limit,
+        "set_apu_slow_limit",
+        codename,
+        |v| bounds::validate_apu_watts("apu.apu_slow_w", v, allow_extreme),
+        to_milli,
+        "Set APU-only Slow PPT limit",
+        "W",
+    )?;
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.tdc_soc_a,
+        caps.set_tdc_soc,
+        "set_tdc_soc",
+        codename,
+        |v| bounds::validate_apu_soc_tdc_amps("apu.tdc_soc_a", v, allow_extreme),
+        to_milli,
+        "Set APU SoC TDC limit",
+        "A",
+    )?;
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.edc_soc_a,
+        caps.set_edc_soc,
+        "set_edc_soc",
+        codename,
+        |v| bounds::validate_apu_soc_edc_amps("apu.edc_soc_a", v, allow_extreme),
+        to_milli,
+        "Set APU SoC EDC limit",
+        "A",
+    )?;
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.apu_skin_temp_c,
+        caps.set_apu_skin_temp,
+        "set_apu_skin_temp",
+        codename,
+        |v| bounds::validate_skin_temp_celsius("apu.apu_skin_temp_c", v, allow_extreme),
+        to_q8_8,
+        "Set APU skin temperature limit",
+        "C",
+    )?;
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.dgpu_skin_temp_c,
+        caps.set_dgpu_skin_temp,
+        "set_dgpu_skin_temp",
+        codename,
+        |v| bounds::validate_skin_temp_celsius("apu.dgpu_skin_temp_c", v, allow_extreme),
+        to_q8_8,
+        "Set dGPU skin temperature limit",
+        "C",
+    )?;
 
     if let Some(mode) = req.power_mode {
         let (op, cap_name, label) = match mode {
@@ -288,20 +219,16 @@ pub fn set_apu(
                 (caps.set_power_saving, "set_power_saving", "power-saving")
             }
         };
-        let op = op.ok_or_else(|| Error::UnsupportedCapability {
-            capability: cap_name,
-            codename: codename.clone(),
-        })?;
-        let args = [0; 6];
-        planned.push(PlannedOp {
-            description: format!("Set APU power mode to {label}"),
-            mailbox: op.mailbox,
-            opcode: op.opcode,
-            args,
-            current: None,
-            target: label.into(),
-        });
-        exec_ops.push(ExecOp::Single(op, args));
+        let op = require_single_op(op, cap_name, codename)?;
+        push_single_op(
+            &mut planned,
+            &mut exec_ops,
+            op,
+            [0; 6],
+            format!("Set APU power mode to {label}"),
+            None,
+            label.into(),
+        );
     }
 
     if dry_run || exec_ops.is_empty() {
@@ -354,6 +281,7 @@ pub fn set_apu(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
     use crate::hw::profiles::capabilities_for;
     use crate::hw::topology::CpuTopology;
     use crate::transport::mock::MockTransport;

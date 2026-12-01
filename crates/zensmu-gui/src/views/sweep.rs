@@ -13,15 +13,6 @@ use zensmu_core::bench::sweep::{
 use zensmu_core::bench::BenchWorkload;
 use zensmu_core::hw::identity::HardwareContext;
 
-fn format_sweep_workload_label(workload: BenchWorkload) -> &'static str {
-    match workload {
-        BenchWorkload::Mixed => "Mixed",
-        BenchWorkload::Integer => "Integer",
-        BenchWorkload::FloatingPoint => "FP",
-        BenchWorkload::Cache => "Cache",
-    }
-}
-
 pub(super) fn render_undervolt_sweep_card(
     app: &mut ZensmuApp,
     hw: &HardwareContext,
@@ -159,7 +150,7 @@ pub(super) fn render_undervolt_sweep_card(
                     ui.label(RichText::new("Workload:").small().color(TEXT_MUTED));
                     egui::ComboBox::from_id_salt("co_sweep_workload_combo")
                         .width(92.0)
-                        .selected_text(format_sweep_workload_label(app.sweep.workload))
+                        .selected_text(app.sweep.workload.short_label())
                         .show_ui(ui, |ui| {
                             for workload in [
                                 BenchWorkload::Mixed,
@@ -170,7 +161,7 @@ pub(super) fn render_undervolt_sweep_card(
                                 ui.selectable_value(
                                     &mut app.sweep.workload,
                                     workload,
-                                    format_sweep_workload_label(workload),
+                                    workload.short_label(),
                                 );
                             }
                         });
@@ -433,10 +424,5 @@ pub(super) fn render_undervolt_sweep_card(
 }
 
 fn format_pair(avg: Option<f32>, peak: Option<f32>, decimals: usize, unit: &str) -> String {
-    match (avg, peak) {
-        (Some(a), Some(p)) => format!("{a:.decimals$} / {p:.decimals$} {unit}"),
-        (Some(a), None) => format!("{a:.decimals$} {unit}"),
-        (None, Some(p)) => format!("{p:.decimals$} {unit}"),
-        (None, None) => "—".into(),
-    }
+    zensmu_core::fmt::format_opt_pair(avg, peak, decimals, " / ", unit, "—")
 }

@@ -6,7 +6,8 @@ use crate::hw::identity::HardwareContext;
 use crate::hw::profiles::OpcodeSpec;
 use crate::ops::co::{check_mailbox_health, send_verified};
 use crate::ops::{
-    execute_ops, push_dual_op, verify_pm_limits, verify_pm_limits_with_retry, ExecOp,
+    execute_ops, push_dual_op, push_single_op, queue_dual_limit, require_dual_op,
+    require_single_op, verify_pm_limits, verify_pm_limits_with_retry,
 };
 use crate::safety::bounds;
 use crate::transport::SmuTransport;
@@ -230,97 +231,77 @@ pub fn set_pbo(
     dry_run: bool,
 ) -> Result<Vec<PlannedOp>> {
     let caps = &hw.capabilities;
-    let codename = hw.codename.display_name().to_string();
+    let codename = hw.codename.display_name();
+    let to_milli = |v: u32| v.saturating_mul(1000);
 
     let mut planned = Vec::new();
     let mut exec_ops = Vec::new();
 
-    if let Some(ppt_w) = req.ppt_w {
-        let op = caps.set_ppt.ok_or_else(|| Error::UnsupportedCapability {
-            capability: "set_ppt",
-            codename: codename.clone(),
-        })?;
-        bounds::validate_ppt_watts(ppt_w, allow_extreme)?;
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [ppt_w.saturating_mul(1000), 0, 0, 0, 0, 0],
-            format!("Set PPT limit to {ppt_w} W"),
-            format!("{ppt_w} W"),
-        );
-    }
-
-    if let Some(tdc_a) = req.tdc_a {
-        let op = caps.set_tdc.ok_or_else(|| Error::UnsupportedCapability {
-            capability: "set_tdc",
-            codename: codename.clone(),
-        })?;
-        bounds::validate_tdc_amps(tdc_a, allow_extreme)?;
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [tdc_a.saturating_mul(1000), 0, 0, 0, 0, 0],
-            format!("Set TDC limit to {tdc_a} A"),
-            format!("{tdc_a} A"),
-        );
-    }
-
-    if let Some(edc_a) = req.edc_a {
-        let op = caps.set_edc.ok_or_else(|| Error::UnsupportedCapability {
-            capability: "set_edc",
-            codename: codename.clone(),
-        })?;
-        bounds::validate_edc_amps(edc_a, allow_extreme)?;
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [edc_a.saturating_mul(1000), 0, 0, 0, 0, 0],
-            format!("Set EDC limit to {edc_a} A"),
-            format!("{edc_a} A"),
-        );
-    }
-
-    if let Some(tctl_c) = req.tctl_c {
-        let op = caps.set_tctl.ok_or_else(|| Error::UnsupportedCapability {
-            capability: "set_tctl",
-            codename: codename.clone(),
-        })?;
-        // Hard ceiling is 95 C on desktop (non-overridable) and 105 C on mobile APUs
-        // (soft max 95 C, requiring allow_extreme above 95 C).
-        bounds::validate_tctl_celsius_for(hw.codename, tctl_c, allow_extreme)?;
-        push_dual_op(
-            &mut planned,
-            &mut exec_ops,
-            op,
-            [tctl_c, 0, 0, 0, 0, 0],
-            format!("Set Tctl thermal limit to {tctl_c} C"),
-            format!("{tctl_c} C"),
-        );
-    }
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.ppt_w,
+        caps.set_ppt,
+        "set_ppt",
+        codename,
+        |v| bounds::validate_ppt_watts(v, allow_extreme),
+        to_milli,
+        "Set PPT limit",
+        "W",
+    )?;
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.tdc_a,
+        caps.set_tdc,
+        "set_tdc",
+        codename,
+        |v| bounds::validate_tdc_amps(v, allow_extreme),
+        to_milli,
+        "Set TDC limit",
+        "A",
+    )?;
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.edc_a,
+        caps.set_edc,
+        "set_edc",
+        codename,
+        |v| bounds::validate_edc_amps(v, allow_extreme),
+        to_milli,
+        "Set EDC limit",
+        "A",
+    )?;
+    // Hard ceiling is 95 C on desktop (non-overridable) and 105 C on mobile APUs
+    // (soft max 95 C, requiring allow_extreme above 95 C).
+    queue_dual_limit(
+        &mut planned,
+        &mut exec_ops,
+        req.tctl_c,
+        caps.set_tctl,
+        "set_tctl",
+        codename,
+        |v| bounds::validate_tctl_celsius_for(hw.codename, v, allow_extreme),
+        |v| v,
+        "Set Tctl thermal limit",
+        "C",
+    )?;
 
     if let Some(scalar) = req.scalar {
-        let op = caps
-            .set_pbo_scalar
-            .ok_or_else(|| Error::UnsupportedCapability {
-                capability: "set_pbo_scalar",
-                codename: codename.clone(),
-            })?;
+        let op = require_dual_op(caps.set_pbo_scalar, "set_pbo_scalar", codename)?;
         bounds::validate_pbo_scalar_checked(scalar, allow_extreme)?;
 
         if let Some(en_op) = caps.set_pbo_en {
-            let en_args = [1, 0, 0, 0, 0, 0];
-            planned.push(PlannedOp {
-                description: "Enable PBO scalar override".into(),
-                mailbox: en_op.mailbox,
-                opcode: en_op.opcode,
-                args: en_args,
-                current: None,
-                target: "enabled".into(),
-            });
-            exec_ops.push(ExecOp::Single(en_op, en_args));
+            push_single_op(
+                &mut planned,
+                &mut exec_ops,
+                en_op,
+                [1, 0, 0, 0, 0, 0],
+                "Enable PBO scalar override".into(),
+                None,
+                "enabled".into(),
+            );
         }
 
         push_dual_op(
@@ -334,10 +315,7 @@ pub fn set_pbo(
     }
 
     if let Some(fmax_mhz) = req.fmax_mhz {
-        let op = caps.set_fmax.ok_or_else(|| Error::UnsupportedCapability {
-            capability: "set_fmax",
-            codename: codename.clone(),
-        })?;
+        let op = require_single_op(caps.set_fmax, "set_fmax", codename)?;
         bounds::validate_fmax_hard_mhz(fmax_mhz)?;
 
         let mut current_fmax = None;
@@ -362,16 +340,15 @@ pub fn set_pbo(
             }
         }
 
-        let args = [fmax_mhz & 0xF_FFFF, 0, 0, 0, 0, 0];
-        planned.push(PlannedOp {
-            description: format!("Set Fmax boost limit to {fmax_mhz} MHz"),
-            mailbox: op.mailbox,
-            opcode: op.opcode,
-            args,
-            current: current_fmax.map(|c| format!("{c} MHz")),
-            target: format!("{fmax_mhz} MHz"),
-        });
-        exec_ops.push(ExecOp::Single(op, args));
+        push_single_op(
+            &mut planned,
+            &mut exec_ops,
+            op,
+            [fmax_mhz & 0xF_FFFF, 0, 0, 0, 0, 0],
+            format!("Set Fmax boost limit to {fmax_mhz} MHz"),
+            current_fmax.map(|c| format!("{c} MHz")),
+            format!("{fmax_mhz} MHz"),
+        );
     }
 
     if dry_run || exec_ops.is_empty() {

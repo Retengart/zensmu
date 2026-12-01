@@ -536,21 +536,16 @@ pub fn validate_igpu_co_margin(field: &str, margin: i32, allow_extreme: bool) ->
 
 /// Validate a Zen 5 Curve Shaper margin (`-50..=30`, conservative soft limit `>= -35`).
 pub fn validate_shaper_margin(field: &str, margin: i32, allow_extreme: bool) -> Result<()> {
-    if !(SHAPER_MIN..=SHAPER_MAX).contains(&margin) {
-        return Err(Error::OutOfBounds {
-            field: field.to_string(),
-            value: margin.to_string(),
-            bounds: format!("{SHAPER_MIN}..={SHAPER_MAX}"),
-        });
-    }
-    if !allow_extreme && margin < SHAPER_SOFT_MIN {
-        return Err(Error::ExtremeValueBlocked {
-            field: field.to_string(),
-            value: margin.to_string(),
-            threshold: format!(">= {SHAPER_SOFT_MIN}"),
-        });
-    }
-    Ok(())
+    validate_co_margin(
+        field,
+        margin,
+        CoBounds {
+            min: SHAPER_MIN,
+            max: SHAPER_MAX,
+            soft_min: SHAPER_SOFT_MIN,
+        },
+        allow_extreme,
+    )
 }
 
 /// Validate PBO Package Power Tracking (PPT) limit in watts.

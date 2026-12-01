@@ -202,11 +202,7 @@ fn push_diff_u32(
 }
 
 fn format_signed(v: i32) -> String {
-    if v > 0 {
-        format!("+{v}")
-    } else {
-        v.to_string()
-    }
+    crate::fmt::format_signed(v)
 }
 
 fn fmt_opt_unit(val: Option<u32>, unit: &str) -> String {

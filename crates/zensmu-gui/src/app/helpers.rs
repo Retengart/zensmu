@@ -46,41 +46,7 @@ pub fn open_url_in_browser(url: &str) -> Result<(), String> {
 
 /// Format a compact motherboard & BIOS summary string from non-identifying DMI fields.
 pub fn format_board_summary(info: &SystemBoardInfo) -> Option<String> {
-    let vendor = info
-        .board_vendor
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let name = info
-        .board_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let bios = info
-        .bios_version
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let board_part = match (vendor, name) {
-        (Some(v), Some(n)) => {
-            if n.to_ascii_lowercase().starts_with(&v.to_ascii_lowercase()) {
-                Some(n.to_string())
-            } else {
-                Some(format!("{v} {n}"))
-            }
-        }
-        (Some(v), None) => Some(v.to_string()),
-        (None, Some(n)) => Some(n.to_string()),
-        (None, None) => None,
-    };
-
-    match (board_part, bios) {
-        (Some(b), Some(v)) => Some(format!("{b} · BIOS {v}")),
-        (Some(b), None) => Some(b),
-        (None, Some(v)) => Some(format!("BIOS {v}")),
-        (None, None) => None,
-    }
+    info.format_summary(" · ")
 }
 
 /// Clamp and round a UI zoom value to two decimal places within `UI_ZOOM_MIN..=UI_ZOOM_MAX`.

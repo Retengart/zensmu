@@ -1,13 +1,9 @@
 use super::SweepReport;
+use crate::fmt::{format_opt_pair, format_signed};
 use std::fmt::Write as _;
 
 fn fmt_peak_avg(peak: Option<f32>, avg: Option<f32>, unit: &str) -> String {
-    match (peak, avg) {
-        (Some(p), Some(a)) => format!("{p:.1} / {a:.1} {unit}"),
-        (Some(p), None) => format!("{p:.1} {unit}"),
-        (None, Some(a)) => format!("{a:.1} {unit}"),
-        (None, None) => "n/a".into(),
-    }
+    format_opt_pair(peak, avg, 1, " / ", unit, "n/a")
 }
 
 fn fmt_mhz(mhz: Option<f32>) -> String {
@@ -20,10 +16,8 @@ fn fmt_mhz(mhz: Option<f32>) -> String {
 fn fmt_co(co: i32) -> String {
     if co == 0 {
         "0 (stock)".into()
-    } else if co > 0 {
-        format!("+{co}")
     } else {
-        co.to_string()
+        format_signed(co)
     }
 }
 
