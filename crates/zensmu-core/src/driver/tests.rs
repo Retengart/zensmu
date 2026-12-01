@@ -402,6 +402,313 @@ fn computes_blocks_unsigned_modules_and_remediation_hint() {
 }
 
 #[test]
+fn dkms_installed_version_parses_dkms_2_8_and_3_x_formats() {
+    let dkms_2_8 = concat!(
+        "ryzen_smu, 0.2.1, 5.15.0-112-generic, x86_64: built\n",
+        "ryzen_smu, 0.2.2, 5.15.0-112-generic, x86_64: installed\n",
+    );
+    assert_eq!(
+        dkms::installed_version_for_kernel(dkms_2_8, "5.15.0-112-generic"),
+        Some("0.2.2")
+    );
+    assert_eq!(
+        dkms::previous_for_replacement(true, Some(dkms_2_8), "5.15.0-112-generic").unwrap(),
+        Some("0.2.2")
+    );
+
+    let dkms_3_x = "ryzen_smu/0.2.2, 6.12.0-arch1, x86_64: installed (Original modules exist)\n";
+    assert_eq!(
+        dkms::installed_version_for_kernel(dkms_3_x, "6.12.0-arch1"),
+        Some("0.2.2")
+    );
+}
+
+#[test]
+fn prune_unused_managed_versions_removes_stale_but_keeps_multi_kernel_and_external() {
+    let fixture = tempfile::tempdir().unwrap();
+    let usr_src = fixture.path();
+
+    let active = usr_src.join("ryzen_smu-0.2.3");
+    let stale = usr_src.join("ryzen_smu-0.2.1");
+    let other_kernel = usr_src.join("ryzen_smu-0.2.2");
+    let external = usr_src.join("ryzen_smu-external");
+    for (dir, managed) in [
+        (&active, true),
+        (&stale, true),
+        (&other_kernel, true),
+        (&external, false),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+        if managed {
+            fs::write(dir.join(ZENSMU_MANAGED_MARKER), "managed\n").unwrap();
+        }
+    }
+
+    let mut commands = Vec::new();
+    let pruned = dkms::prune_unused_managed_versions(usr_src, "0.2.3", |bin, args| {
+        commands.push(format!("{bin} {}", args.join(" ")));
+        if args[0] == "status" {
+            let ver = args[4];
+            let stdout = match ver {
+                "0.2.1" => "ryzen_smu/0.2.1, 6.12.0, x86_64: built\n",
+                "0.2.2" => "ryzen_smu, 0.2.2, 6.6.0-lts, x86_64: installed\n",
+                _ => "",
+            };
+            Ok(dkms_output(true, stdout))
+        } else {
+            Ok(dkms_output(true, ""))
+        }
+    });
+
+    assert_eq!(pruned, vec!["0.2.1".to_string()]);
+    assert!(!stale.exists(), "stale managed version should be removed");
+    assert!(active.is_dir(), "active version must remain");
+    assert!(
+        other_kernel.is_dir(),
+        "version installed on another kernel must remain"
+    );
+    assert!(external.is_dir(), "unmanaged external version must remain");
+    assert!(
+        commands
+            .iter()
+            .any(|c| c == "dkms remove -m ryzen_smu -v 0.2.1 --all"),
+        "{commands:?}"
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|c| c.contains("0.2.2") && c.contains("remove")),
+        "{commands:?}"
+    );
+}
+
+#[test]
+fn packaging_hooks_prune_unused_versions_on_success_and_handle_dkms_2_8_and_secure_boot() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let hooks = [
+        (
+            "Arch source",
+            include_str!("../../../../packaging/arch/zensmu.install"),
+            true,
+        ),
+        (
+            "Arch binary",
+            include_str!("../../../../packaging/arch/zensmu-bin/zensmu.install"),
+            true,
+        ),
+        (
+            "nfpm",
+            include_str!("../../../../packaging/nfpm/postinstall.sh"),
+            false,
+        ),
+    ];
+
+    for (name, hook, arch) in hooks {
+        // 1. Successful upgrade on DKMS 2.8 format prunes unused old version.
+        for (scenario, old_other_kernel) in
+            [("single-kernel-dkms28", false), ("multi-kernel", true)]
+        {
+            let fixture = tempfile::tempdir().unwrap();
+            let root = fixture.path();
+            for dir in ["bin", "bundled", "etc", "src/ryzen_smu-old", "sysfs"] {
+                fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            fs::write(root.join("bundled/VERSION"), "new").unwrap();
+            fs::write(root.join("bundled/dkms.conf"), "").unwrap();
+            fs::write(root.join("src/ryzen_smu-old/.zensmu-managed"), "old").unwrap();
+            fs::write(root.join("active"), "old").unwrap();
+            let other_flag = if old_other_kernel { "1" } else { "0" };
+            let commands = [
+                ("uname", "printf 'kernel-new\\n'"),
+                (
+                    "modinfo",
+                    "printf '/lib/modules/kernel-new/updates/dkms/ryzen_smu.ko\\n'",
+                ),
+                (
+                    "dkms",
+                    r#"
+printf 'dkms %s\n' "$*" >> "$FIXTURE/trace"
+action="$1"
+shift
+case "$action" in
+  status)
+    case " $* " in
+      *" -v new "*)
+        if [ -f "$FIXTURE/new-registration" ]; then
+          printf 'ryzen_smu, new, kernel-new, x86_64: installed\n'
+        fi
+        ;;
+      *" -v old "*)
+        if [ "$OLD_OTHER_KERNEL" = 1 ]; then
+          printf 'ryzen_smu, old, kernel-lts, x86_64: installed\n'
+        else
+          printf 'ryzen_smu, old, kernel-new, x86_64: built\n'
+        fi
+        ;;
+      *)
+        printf 'ryzen_smu, %s, kernel-new, x86_64: installed\n' "$(cat "$FIXTURE/active")"
+        ;;
+    esac
+    ;;
+  add) touch "$FIXTURE/new-registration";;
+  build) ;;
+  install)
+    case " $* " in
+      *" -v new "*) printf new > "$FIXTURE/active";;
+      *) exit 99;;
+    esac
+    ;;
+  remove)
+    case " $* " in
+      *" -v old "*) touch "$FIXTURE/old-removed";;
+      *) exit 99;;
+    esac
+    ;;
+  *) exit 99;;
+esac"#,
+                ),
+                (
+                    "modprobe",
+                    r#"
+printf 'modprobe %s\n' "$*" >> "$FIXTURE/trace"
+if [ "$1" = -r ]; then
+  [ ! -d "$FIXTURE/sysfs" ] || rmdir "$FIXTURE/sysfs"
+  exit 0
+fi
+mkdir -p "$FIXTURE/sysfs""#,
+                ),
+            ];
+            for (bin, contents) in commands {
+                let path = root.join("bin").join(bin);
+                fs::write(&path, format!("#!/bin/sh\n{contents}\n")).unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let mut copied_hook = hook.to_owned();
+            for (original, fixture_path) in [
+                ("/usr/share/zensmu/ryzen_smu-dkms", "bundled"),
+                ("/etc/modules-load.d", "etc"),
+                ("/usr/src", "src"),
+                ("/sys/kernel/ryzen_smu_drv", "sysfs"),
+                ("/run/systemd/system", "systemd-unavailable"),
+            ] {
+                copied_hook =
+                    copied_hook.replace(original, &root.join(fixture_path).to_string_lossy());
+            }
+            if arch {
+                copied_hook.push_str("\n_zensmu_dkms_install\n");
+            }
+            let output = Command::new(if arch { "/bin/bash" } else { "/bin/sh" })
+                .args(["-c", &copied_hook])
+                .env("FIXTURE", root)
+                .env("OLD_OTHER_KERNEL", other_flag)
+                .env(
+                    "PATH",
+                    format!("{}:/usr/bin:/bin", root.join("bin").display()),
+                )
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{name}/{scenario}: {stderr}");
+            assert_eq!(
+                fs::read_to_string(root.join("active")).unwrap(),
+                "new",
+                "{name}/{scenario}: {stderr}"
+            );
+            if old_other_kernel {
+                assert!(
+                    root.join("src/ryzen_smu-old/.zensmu-managed").is_file(),
+                    "{name}/{scenario}: old version still on another kernel must stay"
+                );
+            } else {
+                assert!(
+                    !root.join("src/ryzen_smu-old").exists(),
+                    "{name}/{scenario}: unused old version should be pruned"
+                );
+                assert!(root.join("old-removed").exists(), "{name}/{scenario}");
+            }
+        }
+
+        // 2. Fresh install under Secure Boot (modprobe fails) retains module + prints hint.
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        for dir in ["bin", "bundled", "etc", "src"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("bundled/VERSION"), "new").unwrap();
+        fs::write(root.join("bundled/dkms.conf"), "").unwrap();
+        let commands = [
+            ("uname", "printf 'kernel-new\\n'"),
+            ("modinfo", "exit 1"),
+            (
+                "dkms",
+                r#"
+action="$1"
+shift
+case "$action" in
+  status)
+    case " $* " in
+      *" -v new "*)
+        if [ -f "$FIXTURE/installed" ]; then
+          printf 'ryzen_smu/new, kernel-new, x86_64: installed\n'
+        fi
+        ;;
+    esac
+    ;;
+  add|build) ;;
+  install) touch "$FIXTURE/installed";;
+  remove) exit 99;;
+  *) exit 99;;
+esac"#,
+            ),
+            ("modprobe", "exit 1"),
+        ];
+        for (bin, contents) in commands {
+            let path = root.join("bin").join(bin);
+            fs::write(&path, format!("#!/bin/sh\n{contents}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut copied_hook = hook.to_owned();
+        for (original, fixture_path) in [
+            ("/usr/share/zensmu/ryzen_smu-dkms", "bundled"),
+            ("/etc/modules-load.d", "etc"),
+            ("/usr/src", "src"),
+            ("/sys/kernel/ryzen_smu_drv", "sysfs"),
+            ("/run/systemd/system", "systemd-unavailable"),
+        ] {
+            copied_hook = copied_hook.replace(original, &root.join(fixture_path).to_string_lossy());
+        }
+        if arch {
+            copied_hook.push_str("\n_zensmu_dkms_install\n");
+        }
+        let output = Command::new(if arch { "/bin/bash" } else { "/bin/sh" })
+            .args(["-c", &copied_hook])
+            .env("FIXTURE", root)
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", root.join("bin").display()),
+            )
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{name}/secure-boot: {stderr}");
+        assert!(
+            stderr.contains("Secure Boot / MOK signing"),
+            "{name}/secure-boot: {stderr}"
+        );
+        assert!(
+            root.join("src/ryzen_smu-new/.zensmu-managed").is_file(),
+            "{name}/secure-boot: installed module must be retained for MOK enrollment"
+        );
+        assert!(
+            root.join("etc/ryzen_smu.conf").is_file(),
+            "{name}/secure-boot: autoload config must be written"
+        );
+    }
+}
+
+#[test]
 fn packaging_hooks_preserve_dkms_fallbacks() {
     let hooks = [
         (

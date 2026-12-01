@@ -154,7 +154,18 @@ fn copy_recovery_target(
     }
 
     match target {
-        Some(Limit("pbo.ppt_w" | "apu.fast_w")) => copy_limit!(pbo.ppt_w),
+        Some(Limit("pbo.ppt_w" | "apu.fast_w")) => {
+            if let Some(value) = baseline.pbo.as_ref().and_then(|section| section.ppt_w) {
+                if snapshot.codename.is_apu() && value < crate::safety::bounds::PPT_MIN_W {
+                    recovery.apu.get_or_insert_default().fast_w = Some(value);
+                } else {
+                    recovery.pbo.get_or_insert_default().ppt_w = Some(value);
+                }
+                true
+            } else {
+                false
+            }
+        }
         Some(Limit("pbo.tdc_a")) => copy_limit!(pbo.tdc_a),
         Some(Limit("pbo.edc_a")) => copy_limit!(pbo.edc_a),
         Some(Limit("pbo.tctl_c")) => copy_limit!(pbo.tctl_c),
@@ -359,5 +370,21 @@ mod tests {
         let after = pm_table::read_telemetry(&mock, &hw).unwrap();
         assert_eq!(after.ppt_limit_w, Some(80.0));
         assert_eq!(after.tctl_limit_c, Some(95.0));
+    }
+
+    #[test]
+    fn timed_rollback_preserves_low_tdp_apu_fast_ppt_range() {
+        let mock = MockTransport::phoenix_apu();
+        let hw = detect_hardware(&mock, false).unwrap();
+        let mut before = capture_snapshot(&mock, &hw).unwrap();
+        before.ppt_w = Some(8);
+        let request = crate::ops::apu::ApuSetRequest {
+            fast_w: Some(15),
+            ..crate::ops::apu::ApuSetRequest::default()
+        };
+        let planned = crate::ops::apu::set_apu(&mock, &hw, &request, false, true).unwrap();
+        let rollback = ConfirmationRollback::plan(&hw, &before, &planned).unwrap();
+        assert_eq!(rollback.0[0].apu.as_ref().and_then(|a| a.fast_w), Some(8));
+        assert_eq!(rollback.0[0].pbo.as_ref().and_then(|p| p.ppt_w), None);
     }
 }

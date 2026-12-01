@@ -3,7 +3,10 @@ set -eu
 
 _zensmu_dkms_installed_version() (
     status="$(dkms status -m ryzen_smu -k "$1" 2>/dev/null)" || exit 1
-    printf '%s\n' "$status" | awk -F '[, : ]+' '/^ryzen_smu\// && $4 == "installed" {sub(/^ryzen_smu\//, "", $1); print $1; exit}'
+    printf '%s\n' "$status" | awk -F '[, :]+' '
+        /^ryzen_smu\// && $4 == "installed" { sub(/^ryzen_smu\//, "", $1); print $1; exit }
+        $1 == "ryzen_smu" && $5 == "installed" { print $2; exit }
+    '
 )
 
 # Remove a failed registration we added, keeping versions used by other kernels.
@@ -18,6 +21,18 @@ _zensmu_dkms_discard_candidate() (
     else
         echo "zensmu: could not discard unused DKMS candidate $2." >&2
     fi
+)
+
+# Remove older zensmu-managed DKMS versions once the new version is active,
+# keeping any version still installed on another kernel.
+_zensmu_dkms_prune_unused() (
+    active_ver="$1"
+    for dir in /usr/src/ryzen_smu-*; do
+        [ -f "${dir}/.zensmu-managed" ] || continue
+        old_ver="${dir#/usr/src/ryzen_smu-}"
+        [ "${old_ver}" != "${active_ver}" ] || continue
+        _zensmu_dkms_discard_candidate 1 "${old_ver}" "${dir}"
+    done
 )
 
 # 1. Reload systemd units when systemd is active.
@@ -126,11 +141,16 @@ if dkms install -m ryzen_smu -v "${SMU_VER}" -k "$kernel" --force; then
     if [ "$was_loaded" = 0 ] || modprobe -r ryzen_smu; then
         attempted_load=1
         if modprobe ryzen_smu && [ -d /sys/kernel/ryzen_smu_drv ]; then
+            _zensmu_dkms_prune_unused "${SMU_VER}"
             exit 0
         fi
     fi
 fi
 
+if [ -z "$previous" ] && [ "$attempted_load" = 1 ]; then
+    echo "zensmu: built & installed ryzen_smu/${SMU_VER} via DKMS, but 'modprobe ryzen_smu' did not load (check Secure Boot / MOK signing with 'zensmu driver status')." >&2
+    exit 0
+fi
 echo "zensmu: could not activate ryzen_smu/${SMU_VER} for $kernel." >&2
 if [ -z "$previous" ] || [ "$previous" = "${SMU_VER}" ]; then
     _zensmu_dkms_discard_candidate "$added" "${SMU_VER}" "${TARGET_DIR}"

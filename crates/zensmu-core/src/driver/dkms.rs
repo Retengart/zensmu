@@ -295,8 +295,20 @@ fn installed_entry(line: &str) -> Option<(&str, &str)> {
         return None;
     }
     let mut fields = entry.split(',').map(str::trim);
-    let version = fields.next()?.strip_prefix("ryzen_smu/")?;
-    Some((version, fields.next()?))
+    let first = fields.next()?;
+    let (version, kernel) = if let Some(version) = first.strip_prefix("ryzen_smu/") {
+        // DKMS 3.x: "ryzen_smu/<ver>, <kernel>, <arch>: installed"
+        (version, fields.next()?)
+    } else if first == "ryzen_smu" {
+        // DKMS 2.8: "ryzen_smu, <ver>, <kernel>, <arch>: installed"
+        (fields.next()?, fields.next()?)
+    } else {
+        return None;
+    };
+    if version.is_empty() || kernel.is_empty() {
+        return None;
+    }
+    Some((version, kernel))
 }
 
 pub(super) fn installed_version_for_kernel<'a>(status: &'a str, kernel: &str) -> Option<&'a str> {
@@ -460,6 +472,28 @@ where
         path: source_dir.display().to_string(),
         source,
     })
+}
+
+/// Remove older `zensmu`-managed DKMS registrations once `active_version` is
+/// live, keeping any version still `: installed` on another kernel.
+pub(super) fn prune_unused_managed_versions<F>(
+    usr_src: &Path,
+    active_version: &str,
+    mut run: F,
+) -> Vec<String>
+where
+    F: FnMut(&str, &[&str]) -> Result<Output>,
+{
+    let mut pruned = Vec::new();
+    for (old_ver, old_dir) in find_managed_dkms_versions(usr_src) {
+        if old_ver == active_version {
+            continue;
+        }
+        if discard_unused_candidate(&old_ver, &old_dir, &mut run).is_ok() {
+            pruned.push(old_ver);
+        }
+    }
+    pruned
 }
 
 pub(super) fn install_via_dkms(
@@ -635,6 +669,18 @@ pub(super) fn install_via_dkms(
             |command, args| run_cmd(command, args, &[]),
             || load_driver(sysfs_path, false, false).map(|_| ()),
         ) {
+            // On a fresh install where `dkms install` succeeded and only `modprobe`
+            // failed (e.g. UEFI Secure Boot / un-enrolled MOK), keep the installed
+            // module and configure autoload for the post-enrollment reboot without
+            // mangling the `DriverNotLoaded` error and its Secure Boot hint.
+            if previous.is_none() && matches!(error, Error::DriverNotLoaded { .. }) {
+                if opts.configure_autoload {
+                    let _ = crate::safety::persist::ensure_modules_load_conf(Path::new(
+                        crate::safety::persist::DEFAULT_MODULES_LOAD_PATH,
+                    ));
+                }
+                return Err(error);
+            }
             if !already_added {
                 if let Err(cleanup) =
                     discard_unused_candidate(&smu_ver, &candidate_sources, |command, args| {
@@ -652,6 +698,16 @@ pub(super) fn install_via_dkms(
             crate::safety::persist::ensure_modules_load_conf(Path::new(
                 crate::safety::persist::DEFAULT_MODULES_LOAD_PATH,
             ))?;
+        }
+        let pruned =
+            prune_unused_managed_versions(Path::new("/usr/src"), &smu_ver, |command, args| {
+                run_cmd(command, args, &[])
+            });
+        if !pruned.is_empty() {
+            notes.push(format!(
+                "Pruned unused previous zensmu-managed DKMS version(s): {}",
+                pruned.join(", ")
+            ));
         }
         Ok(smu_ver)
     })();
