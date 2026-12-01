@@ -218,8 +218,14 @@ slow_w = 40
     assert_eq!(after.ppt_limit_w, Some(45.0), "{err}");
     assert_eq!(after.slow_limit_w, Some(35.0));
     assert!(err.to_string().contains("0x33"), "{err}");
-    assert!(err.suggests_report(), "wrapped SmuRejected should suggest report");
-    assert!(err.report_hint().is_some(), "wrapped SmuRejected should keep report hint");
+    assert!(
+        err.suggests_report(),
+        "wrapped SmuRejected should suggest report"
+    );
+    assert!(
+        err.report_hint().is_some(),
+        "wrapped SmuRejected should keep report hint"
+    );
     if reject_tctl_restore {
         assert!(err.to_string().contains("Tctl"), "{err}");
         assert!(err.to_string().contains("FAILED"), "{err}");
