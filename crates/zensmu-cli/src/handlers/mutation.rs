@@ -1,5 +1,6 @@
 //! Shared transactional mutation, snapshot capture, and dead-man's switch confirmation helpers.
 
+use super::limit_rollback::LimitScope;
 use super::signal::{install_sigint_handler, INTERRUPTED};
 use super::{state_dir, CliOutcome};
 use crate::commands::Cli;
@@ -32,6 +33,44 @@ pub(super) fn execute_mutation<F>(
     hw: &HardwareContext,
     action: &str,
     confirm_secs: Option<u64>,
+    run_ops: F,
+) -> Result<CliOutcome>
+where
+    F: FnMut(bool) -> Result<Vec<PlannedOp>>,
+{
+    execute_mutation_inner(cli, transport, hw, action, confirm_secs, None, run_ops)
+}
+
+pub(super) fn execute_limit_mutation<F>(
+    cli: &Cli,
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    action: &str,
+    confirm_secs: Option<u64>,
+    scope: LimitScope,
+    run_ops: F,
+) -> Result<CliOutcome>
+where
+    F: FnMut(bool) -> Result<Vec<PlannedOp>>,
+{
+    execute_mutation_inner(
+        cli,
+        transport,
+        hw,
+        action,
+        confirm_secs,
+        Some(scope),
+        run_ops,
+    )
+}
+
+fn execute_mutation_inner<F>(
+    cli: &Cli,
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    action: &str,
+    confirm_secs: Option<u64>,
+    limit_scope: Option<LimitScope>,
     mut run_ops: F,
 ) -> Result<CliOutcome>
 where
@@ -61,7 +100,10 @@ where
     let store = SnapshotStore::new(state_dir(cli));
     let pre_snap = capture_and_store_snapshots(cli, transport, hw, &store)?;
 
-    let ops = run_ops(false)?;
+    let ops = run_ops(false).map_err(|error| match (&limit_scope, &pre_snap) {
+        (Some(scope), Some(before)) => scope.recover(transport, hw, before, error),
+        _ => error,
+    })?;
 
     if let Some(secs) = confirm_secs {
         return wait_for_confirmation_or_rollback(

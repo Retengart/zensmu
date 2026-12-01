@@ -1,5 +1,6 @@
 //! Profile save, load, validate, diff, list, and guard-clear handlers.
 
+use super::limit_rollback::LimitScope;
 use super::mutation::{
     capture_and_store_snapshots, confirm_before_write, emit_mutation,
     wait_for_confirmation_or_rollback,
@@ -166,7 +167,13 @@ pub(super) fn cmd_profile(
             let store = SnapshotStore::new(state_dir(cli));
             let pre_snap = capture_and_store_snapshots(cli, transport, &hw, &store)?;
 
-            let ops = session::apply_profile(transport, &hw, &profile, cli.allow_extreme, false)?;
+            let ops = session::apply_profile(transport, &hw, &profile, cli.allow_extreme, false)
+                .map_err(|error| match &pre_snap {
+                    Some(before) => {
+                        LimitScope::profile(&profile).recover(transport, &hw, before, error)
+                    }
+                    None => error,
+                })?;
 
             if let Some(secs) = confirm_secs {
                 let outcome = wait_for_confirmation_or_rollback(

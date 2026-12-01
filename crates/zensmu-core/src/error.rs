@@ -199,6 +199,13 @@ pub enum Error {
 
     #[error("serialization error: {0}")]
     Serde(String),
+
+    #[error("{source}; {recovery}")]
+    LimitApplyFailed {
+        #[source]
+        source: Box<Error>,
+        recovery: String,
+    },
 }
 
 impl Error {
@@ -221,6 +228,7 @@ impl Error {
     /// unexpected SMU errors.
     pub fn report_hint(&self) -> Option<&'static str> {
         match self {
+            Self::LimitApplyFailed { source, .. } => source.report_hint(),
             Self::UnsupportedCpu { .. } | Self::IdentityMismatch { .. } => Some(
                 "Help add support for this CPU by filing a privacy-safe report: zensmu report --open (or sudo zensmu report --create)",
             ),

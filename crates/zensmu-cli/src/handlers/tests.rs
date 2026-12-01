@@ -1,6 +1,18 @@
 use super::bench::parse_core_selection;
 use super::info::render_manpage_bytes;
-use zensmu_core::error::Error;
+use super::{
+    profile::cmd_profile,
+    tuning::{cmd_apu, cmd_pbo},
+};
+use crate::commands::{Cli, Command};
+use clap::Parser;
+use std::sync::atomic::{AtomicBool, Ordering};
+use zensmu_core::error::{Error, Result, SmuStatus};
+use zensmu_core::hw::identity::detect_hardware;
+use zensmu_core::ops::pm_table::read_telemetry;
+use zensmu_core::transport::mock::MockTransport;
+use zensmu_core::transport::{DriverSysfsInfo, MailboxResponse, SmuTransport};
+use zensmu_core::types::{Mailbox, SmuArgs};
 
 #[test]
 fn parse_core_selection_supports_lists_ranges_and_deduplication() {
@@ -44,4 +56,226 @@ fn render_manpage_produces_valid_roff_output() {
     assert!(text.contains("test"), "{text}");
     assert!(text.contains("export"), "{text}");
     assert!(text.contains("manpage"), "{text}");
+}
+
+#[test]
+fn failed_apu_batch_restores_the_fast_limit() {
+    let mock = LimitFaults::new(false);
+    let hw = detect_hardware(&mock, false).unwrap();
+    let err = run_failed_apu_batch(&mock);
+
+    let after = read_telemetry(&mock, &hw).unwrap();
+    assert_eq!(after.ppt_limit_w, Some(45.0), "{err}");
+    assert_eq!(after.slow_limit_w, Some(35.0));
+    assert_eq!(after.tctl_limit_c, Some(85.0));
+    assert_eq!(fast_write_args(&mock), vec![50_000, 45_000]);
+    assert!(err.to_string().contains("0x33"), "{err}");
+}
+
+#[test]
+fn failed_apu_batch_does_not_guess_unknown_limits() {
+    let mut mock = LimitFaults::new(false);
+    mock.backend.info.pm_table_version = Some(0xFFFF);
+
+    let err = run_failed_apu_batch(&mock);
+
+    assert_eq!(fast_write_args(&mock), vec![50_000]);
+    let Error::LimitApplyFailed { source, recovery } = err else {
+        panic!("missing rollback status");
+    };
+    assert!(matches!(*source, Error::SmuRejected { opcode: 0x33, .. }));
+    assert!(
+        recovery.contains("could not verify: Fast PPT, Slow PPT"),
+        "{recovery}"
+    );
+}
+
+fn run_failed_apu_batch(mock: &LimitFaults) -> Error {
+    let temp = tempfile::tempdir().unwrap();
+    let cli = Cli::try_parse_from([
+        "zensmu",
+        "--no-cpuid-check",
+        "--yes",
+        "--state-dir",
+        temp.path().to_str().unwrap(),
+        "apu",
+        "set",
+        "--fast",
+        "50",
+        "--slow",
+        "40",
+    ])
+    .unwrap();
+    let Command::Apu { action } = &cli.command else {
+        panic!("expected apu command")
+    };
+    let Err(err) = cmd_apu(&cli, mock, action) else {
+        panic!("Slow write must fail")
+    };
+    err
+}
+
+fn fast_write_args(mock: &LimitFaults) -> Vec<u32> {
+    mock.backend
+        .history()
+        .into_iter()
+        .filter(|command| command.mailbox == Mailbox::Mp1 && command.opcode == 0x15)
+        .map(|command| command.args[0])
+        .collect()
+}
+
+#[test]
+fn failed_pbo_batch_restores_the_ppt_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let cli = Cli::try_parse_from([
+        "zensmu",
+        "--no-cpuid-check",
+        "--yes",
+        "--state-dir",
+        temp.path().to_str().unwrap(),
+        "pbo",
+        "set",
+        "--ppt",
+        "100",
+        "--tctl",
+        "85",
+    ])
+    .unwrap();
+    let Command::Pbo { action } = &cli.command else {
+        panic!("expected pbo command")
+    };
+    let mock = MockTransport::granite_ridge_9700x();
+    let hw = detect_hardware(&mock, false).unwrap();
+    mock.set_reject_opcode(0x59, SmuStatus::Failed);
+    mock.set_reject_opcode(0x3F, SmuStatus::Failed);
+
+    let Err(err) = cmd_pbo(&cli, &mock, action) else {
+        panic!("Tctl write must fail")
+    };
+
+    let after = read_telemetry(&mock, &hw).unwrap();
+    assert_eq!(after.ppt_limit_w, Some(88.0), "{err}");
+    assert_eq!(after.tctl_limit_c, Some(95.0));
+    assert!(
+        err.to_string().contains("restored previous limits"),
+        "{err}"
+    );
+}
+
+#[test]
+fn failed_profile_restores_pbo_and_apu_limits() {
+    check_failed_profile(false);
+}
+
+#[test]
+fn failed_profile_restores_fast_even_if_tctl_rollback_fails() {
+    check_failed_profile(true);
+}
+
+fn check_failed_profile(reject_tctl_restore: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("limits.toml");
+    std::fs::write(
+        &profile,
+        r#"
+schema = 1
+[target]
+codename = "phoenix"
+[pbo]
+tctl_c = 80
+[apu]
+fast_w = 50
+slow_w = 40
+"#,
+    )
+    .unwrap();
+    let cli = Cli::try_parse_from([
+        "zensmu",
+        "--no-cpuid-check",
+        "--yes",
+        "--state-dir",
+        temp.path().to_str().unwrap(),
+        "profile",
+        "apply",
+        profile.to_str().unwrap(),
+    ])
+    .unwrap();
+    let Command::Profile { action } = &cli.command else {
+        panic!("expected profile command")
+    };
+    let mock = LimitFaults::new(reject_tctl_restore);
+    let hw = detect_hardware(&mock, false).unwrap();
+
+    let Err(err) = cmd_profile(&cli, &mock, action) else {
+        panic!("Slow write must fail")
+    };
+
+    let after = read_telemetry(&mock, &hw).unwrap();
+    assert_eq!(
+        after.tctl_limit_c,
+        Some(if reject_tctl_restore { 80.0 } else { 85.0 })
+    );
+    assert_eq!(after.ppt_limit_w, Some(45.0), "{err}");
+    assert_eq!(after.slow_limit_w, Some(35.0));
+    assert!(err.to_string().contains("0x33"), "{err}");
+    if reject_tctl_restore {
+        assert!(err.to_string().contains("Tctl"), "{err}");
+        assert!(err.to_string().contains("FAILED"), "{err}");
+    }
+}
+
+struct LimitFaults {
+    backend: MockTransport,
+    stale_table: Vec<u8>,
+    stale_once: AtomicBool,
+    reject_tctl_restore: bool,
+}
+
+impl LimitFaults {
+    fn new(reject_tctl_restore: bool) -> Self {
+        let backend = MockTransport::phoenix_apu();
+        backend.set_reject_opcode(0x16, SmuStatus::Failed);
+        backend.set_reject_opcode(0x33, SmuStatus::Failed);
+        let stale_table = backend.read_pm_table().unwrap();
+        Self {
+            backend,
+            stale_table,
+            stale_once: AtomicBool::new(false),
+            reject_tctl_restore,
+        }
+    }
+}
+
+impl SmuTransport for LimitFaults {
+    fn read_info(&self) -> Result<DriverSysfsInfo> {
+        self.backend.read_info()
+    }
+
+    fn read_pm_table(&self) -> Result<Vec<u8>> {
+        if self.stale_once.swap(false, Ordering::SeqCst) {
+            return Ok(self.stale_table.clone());
+        }
+        self.backend.read_pm_table()
+    }
+
+    fn send_command(
+        &self,
+        mailbox: Mailbox,
+        opcode: u32,
+        args: SmuArgs,
+        verify: Option<u32>,
+    ) -> Result<MailboxResponse> {
+        if opcode == 0x33 {
+            self.stale_once.store(true, Ordering::SeqCst);
+            if self.reject_tctl_restore {
+                self.backend.set_reject_opcode(0x19, SmuStatus::Failed);
+                self.backend.set_reject_opcode(0x37, SmuStatus::Failed);
+            }
+        }
+        self.backend.send_command(mailbox, opcode, args, verify)
+    }
+
+    fn read_smn(&self, addr: u32) -> Result<u32> {
+        self.backend.read_smn(addr)
+    }
 }
