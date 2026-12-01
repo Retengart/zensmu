@@ -2,6 +2,12 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.7.7] - 2026-12-01
+- Captured CPU and iGPU Curve Optimizer margins independently so snapshots, rollbacks, and profile exports preserve iGPU CO on Strix Point / Strix Halo even when per-core CPU CO readback is unavailable, while keeping CPU CO intact if optional iGPU readback fails (#18).
+- Retried multi-page PM-table sysfs reads from offset 0 on `EAGAIN` (`WouldBlock`) to match [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) `v0.2.2` per-open snapshot generation tracking (#18, `ryzen_smu#1`).
+- Bundled `brauliobo/ryzen_smu` `v0.2.2` (per-open PM-table snapshot generation with `-EAGAIN` on stale continuations, plus `libsmu` `0.2.x` ABI & safe fd/init fixes).
+- Added Homebrew support directly from this repository (`Formula/zensmu.rb`, #17).
+
 ## [v0.7.6] - 2026-12-01
 - Added verified `FCLK` (`0x4E0`), `UCLK` (`0x4E4`), `MCLK` (`0x4E8`), and `VDDCR_MISC` (`0x2E4`) telemetry decoding for Krackan / Gorgon Point PM table `0x00650008` (e.g. Ryzen AI 7 450GE, #16).
 
