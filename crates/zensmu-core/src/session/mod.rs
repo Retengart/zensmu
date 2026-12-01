@@ -105,19 +105,19 @@ pub fn capture_snapshot(
     hw: &HardwareContext,
 ) -> Result<SmuStateSnapshot> {
     let mut snap = SmuStateSnapshot::new(hw.codename, hw.topology.physical_cores);
+    let mut health = co::MailboxHealthCache::default();
 
     if hw.capabilities.get_co_per_core.is_some() {
-        if let Ok(co_snap) = co::get_co(transport, hw) {
+        if let Ok(cores) = co::get_cpu_co(transport, hw, &mut health) {
             snap.co_per_core = Some(
-                co_snap
-                    .cores
-                    .iter()
+                cores
+                    .into_iter()
                     .map(|c| (c.core_index, c.margin))
                     .collect(),
             );
-            snap.igpu_co = co_snap.igpu;
         }
     }
+    snap.igpu_co = co::get_igpu_co(transport, hw, &mut health).ok().flatten();
 
     if hw.capabilities.get_curve_shaper.is_some() {
         if let Ok(cs) = shaper::get_curve_shaper(transport, hw) {
@@ -362,6 +362,95 @@ mod tests {
         let mut hw = detect_hardware(transport, false).unwrap();
         hw.topology = CpuTopology::synthetic(1, 8, 2);
         hw
+    }
+
+    #[test]
+    fn snapshot_keeps_igpu_co_on_strix_without_cpu_co_readback() {
+        let transport = MockTransport::phoenix_apu();
+        let mut hw = mock_hw(&transport);
+        hw.codename = crate::types::Codename::StrixPoint;
+        hw.capabilities = crate::hw::profiles::capabilities_for(hw.codename).unwrap();
+        co::set_igpu_co(&transport, &hw, -5, false, false).unwrap();
+
+        let snapshot = capture_snapshot(&transport, &hw).unwrap();
+        assert!(snapshot.co_per_core.is_none());
+        assert_eq!(snapshot.igpu_co, Some(-5));
+        assert_eq!(
+            Profile::from_snapshot(&snapshot)
+                .curve_optimizer
+                .unwrap()
+                .igpu,
+            Some(-5)
+        );
+    }
+
+    #[test]
+    fn snapshot_omits_igpu_co_when_rsmu_health_check_fails() {
+        let transport = MockTransport::phoenix_apu();
+        let mut hw = mock_hw(&transport);
+        hw.codename = crate::types::Codename::StrixPoint;
+        hw.capabilities = crate::hw::profiles::capabilities_for(hw.codename).unwrap();
+        co::set_igpu_co(&transport, &hw, -5, false, false).unwrap();
+        let test_message = hw.capabilities.test_message_rsmu.unwrap();
+        transport.set_reject_opcode(test_message.opcode, crate::SmuStatus::Failed);
+
+        assert_eq!(capture_snapshot(&transport, &hw).unwrap().igpu_co, None);
+    }
+
+    #[test]
+    fn snapshot_keeps_cpu_co_when_optional_igpu_readback_fails() {
+        use crate::transport::{DriverSysfsInfo, MailboxResponse};
+        use crate::types::{Mailbox, SmuArgs};
+
+        struct IgpuReadError {
+            inner: MockTransport,
+            getter: (Mailbox, u32),
+        }
+
+        impl SmuTransport for IgpuReadError {
+            fn read_info(&self) -> Result<DriverSysfsInfo> {
+                self.inner.read_info()
+            }
+
+            fn read_pm_table(&self) -> Result<Vec<u8>> {
+                self.inner.read_pm_table()
+            }
+
+            fn send_command(
+                &self,
+                mailbox: Mailbox,
+                opcode: u32,
+                args: SmuArgs,
+                verify_rsp_smn_addr: Option<u32>,
+            ) -> Result<MailboxResponse> {
+                if (mailbox, opcode) == self.getter {
+                    return Err(crate::Error::Io {
+                        path: "mock iGPU CO getter".into(),
+                        source: std::io::ErrorKind::Other.into(),
+                    });
+                }
+                self.inner
+                    .send_command(mailbox, opcode, args, verify_rsp_smn_addr)
+            }
+
+            fn read_smn(&self, addr: u32) -> Result<u32> {
+                self.inner.read_smn(addr)
+            }
+        }
+
+        let inner = MockTransport::phoenix_apu();
+        let hw = mock_hw(&inner);
+        let getter = hw.capabilities.get_igpu_co.unwrap();
+        let transport = IgpuReadError {
+            inner,
+            getter: (getter.mailbox, getter.opcode),
+        };
+        let snapshot = capture_snapshot(&transport, &hw).unwrap();
+        assert_eq!(
+            snapshot.co_per_core.unwrap().len(),
+            hw.topology.physical_cores
+        );
+        assert_eq!(snapshot.igpu_co, None);
     }
 
     #[test]

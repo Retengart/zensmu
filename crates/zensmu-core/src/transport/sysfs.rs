@@ -3,7 +3,7 @@ use crate::safety::map_io_err;
 use crate::transport::{DriverSysfsInfo, MailboxResponse, SmuTransport};
 use crate::types::{Mailbox, SmuArgs};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -13,6 +13,17 @@ pub const DEFAULT_SYSFS_PATH: &str = "/sys/kernel/ryzen_smu_drv";
 pub const DEFAULT_LOCK_PATH: &str = "/run/lock/zensmu.lock";
 pub const FALLBACK_LOCK_PATH: &str = "/tmp/zensmu.lock";
 pub const MAX_SAFE_PM_TABLE_SIZE: usize = 4096;
+
+fn read_pm_snapshot(mut read: impl FnMut() -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+    // A chunked driver can return EAGAIN after replacing a snapshot. Reopen from offset zero.
+    for _ in 0..2 {
+        match read() {
+            Err(Error::Io { source, .. }) if source.kind() == ErrorKind::WouldBlock => {}
+            result => return result,
+        }
+    }
+    read()
+}
 
 /// Real Linux sysfs transport for `/sys/kernel/ryzen_smu_drv`.
 #[derive(Debug, Clone)]
@@ -242,7 +253,7 @@ impl SmuTransport for SysfsTransport {
                 return Err(Error::PmTableTooLarge { size: sz });
             }
         }
-        let raw = self.read_bytes("pm_table")?;
+        let raw = read_pm_snapshot(|| self.read_bytes("pm_table"))?;
         if raw.len() > max_size {
             return Err(Error::PmTableTooLarge { size: raw.len() });
         }
@@ -329,5 +340,38 @@ impl SmuTransport for SysfsTransport {
         self.ensure_loaded()?;
         let _lock = self.acquire_lock()?;
         self.read_smn_unlocked(addr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pm_error(kind: ErrorKind) -> Error {
+        map_io_err(Path::new("pm_table"), kind.into())
+    }
+
+    #[test]
+    fn pm_snapshot_restarts_after_a_stale_chunk() {
+        let mut reads = [Err(pm_error(ErrorKind::WouldBlock)), Ok(vec![2; 8192])].into_iter();
+        let snapshot = read_pm_snapshot(|| reads.next().unwrap()).unwrap();
+
+        assert_eq!(snapshot, vec![2; 8192]);
+        assert!(reads.next().is_none());
+    }
+
+    #[test]
+    fn pm_snapshot_stops_after_three_stale_reads_or_one_other_error() {
+        for (kind, expected_attempts) in [(ErrorKind::WouldBlock, 3), (ErrorKind::Other, 1)] {
+            let mut attempts = 0;
+            let error = read_pm_snapshot(|| {
+                attempts += 1;
+                Err(pm_error(kind))
+            })
+            .unwrap_err();
+
+            assert!(matches!(error, Error::Io { source, .. } if source.kind() == kind));
+            assert_eq!(attempts, expected_attempts);
+        }
     }
 }
