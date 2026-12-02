@@ -1,7 +1,7 @@
-use super::cmd::{ensure_command_available, make_temp_dir, require_root, run_cmd};
+use super::cmd::{command_output, ensure_command_available, make_temp_dir, require_root, run_cmd};
 use super::dkms::{
-    installed_build_id, installed_version_for_kernel, previous_for_replacement, running_build_id,
-    RYZEN_SMU_MODULE_SYSFS,
+    installed_build_id, installed_version_for_target, previous_for_replacement, read_dkms_arch,
+    running_build_id, DkmsTarget, RYZEN_SMU_MODULE_SYSFS,
 };
 use super::status::inspect_driver_status;
 use super::{
@@ -12,6 +12,7 @@ use super::{
 use crate::error::{Error, Result};
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 pub(super) fn install_via_release_package(
     sysfs_path: &Path,
@@ -116,18 +117,11 @@ pub(super) fn install_via_release_package(
 
     let workdir = make_temp_dir("zensmu-driver-pkg")?;
     let pkg_path = workdir.join(filename);
-    let pkg_path_str = pkg_path.display().to_string();
 
     let mut notes = vec![format!("Downloaded {pkg_url}")];
 
     let result = (|| -> Result<()> {
-        let dl_out = run_cmd("curl", &["-fsSL", "-o", &pkg_path_str, &pkg_url], &[])?;
-        if !dl_out.status.success() {
-            return Err(Error::InvalidInput(format!(
-                "failed to download {pkg_url}: {}",
-                String::from_utf8_lossy(&dl_out.stderr).trim()
-            )));
-        }
+        download_release_package(&pkg_url, &pkg_path)?;
 
         let sums_out = run_cmd("curl", &["-fsSL", &sums_url], &[])?;
         if !sums_out.status.success() {
@@ -150,6 +144,7 @@ pub(super) fn install_via_release_package(
         }
         notes.push(format!("Verified SHA256 ({expected})"));
 
+        let arch = read_dkms_arch()?;
         let live_id = || {
             package_live_id(
                 sysfs_path,
@@ -163,34 +158,43 @@ pub(super) fn install_via_release_package(
             check_package_source_ownership(Path::new("/usr/src"), version)?;
             if let Some(live) = live_id()? {
                 let current = inspect_driver_status(sysfs_path);
+                let target = DkmsTarget {
+                    kernel: &current.kernel_release,
+                    arch: &arch,
+                };
                 verify_package_fallback(
                     current.dkms_status.as_deref(),
-                    &current.kernel_release,
+                    target,
                     Some(&live),
                     |version| {
                         installed_build_id(
                             version,
-                            &current.kernel_release,
+                            target,
                             current.module_path.as_deref().map(Path::new),
                         )
                     },
                 )?;
             }
-            run_cmd(bin, args, envs)
+            command_output(
+                Command::new(bin)
+                    .args(args)
+                    .arg(&pkg_path)
+                    .envs(envs.iter().copied()),
+            )
         };
         match before.distro_family {
             DistroFamily::Debian => {
                 let hdr_pkg = format!("linux-headers-{}", before.kernel_release);
                 let out = install_package(
                     "apt-get",
-                    &["install", "-y", &hdr_pkg, &pkg_path_str],
+                    &["install", "-y", &hdr_pkg],
                     &[("DEBIAN_FRONTEND", "noninteractive")],
                 )?;
                 if !out.status.success() {
                     // Retry without exact kernel header package in case distro uses generic headers
                     let retry = install_package(
                         "apt-get",
-                        &["install", "-y", &pkg_path_str],
+                        &["install", "-y"],
                         &[("DEBIAN_FRONTEND", "noninteractive")],
                     )?;
                     if !retry.status.success() {
@@ -206,9 +210,9 @@ pub(super) fn install_via_release_package(
             }
             DistroFamily::Fedora => {
                 let hdr_pkg = format!("kernel-devel-{}", before.kernel_release);
-                let out = install_package("dnf", &["install", "-y", &hdr_pkg, &pkg_path_str], &[])?;
+                let out = install_package("dnf", &["install", "-y", &hdr_pkg], &[])?;
                 if !out.status.success() {
-                    let retry = install_package("dnf", &["install", "-y", &pkg_path_str], &[])?;
+                    let retry = install_package("dnf", &["install", "-y"], &[])?;
                     if !retry.status.success() {
                         return Err(Error::InvalidInput(format!(
                             "dnf install failed: {}",
@@ -220,12 +224,7 @@ pub(super) fn install_via_release_package(
             DistroFamily::OpenSuse => {
                 let out = install_package(
                     "zypper",
-                    &[
-                        "--non-interactive",
-                        "install",
-                        "--allow-unsigned-rpm",
-                        &pkg_path_str,
-                    ],
+                    &["--non-interactive", "install", "--allow-unsigned-rpm"],
                     &[],
                 )?;
                 if !out.status.success() {
@@ -241,14 +240,18 @@ pub(super) fn install_via_release_package(
         // A package manager can report a completed transaction despite a failed
         // package hook. Verify the resolved driver before reporting success.
         let installed = inspect_driver_status(sysfs_path);
+        let target = DkmsTarget {
+            kernel: &installed.kernel_release,
+            arch: &arch,
+        };
         let disk_id = installed_build_id(
             version,
-            &installed.kernel_release,
+            target,
             installed.module_path.as_deref().map(Path::new),
         );
         activate_verified_package(
             version,
-            &installed.kernel_release,
+            target,
             installed.dkms_status.as_deref(),
             disk_id.as_deref(),
             live_id,
@@ -319,14 +322,15 @@ fn package_live_id(
 
 fn activate_verified_package(
     version: &str,
-    kernel: &str,
+    target: DkmsTarget<'_>,
     dkms_status: Option<&str>,
     disk_id: Option<&str>,
     mut live_id: impl FnMut() -> Result<Option<String>>,
     activate: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    let kernel = target.kernel;
     let expected = disk_id
-        .filter(|_| dkms_status.and_then(|s| installed_version_for_kernel(s, kernel)) == Some(version))
+        .filter(|_| dkms_status.and_then(|s| installed_version_for_target(s, target)) == Some(version))
         .ok_or_else(|| Error::InvalidInput(format!(
             "release package did not install a verified ryzen_smu/{version} for {kernel}; inspect the DKMS package hook output"
         )))?;
@@ -346,15 +350,16 @@ fn activate_verified_package(
 
 pub(super) fn verify_package_fallback(
     status: Option<&str>,
-    kernel: &str,
+    target: DkmsTarget<'_>,
     running_id: Option<&str>,
     installed_id: impl FnOnce(&str) -> Option<String>,
 ) -> Result<()> {
-    let previous = previous_for_replacement(true, status, kernel)?;
+    let previous = previous_for_replacement(true, status, target)?;
     let disk_id = previous.and_then(installed_id);
     if disk_id.is_none() || running_id != disk_id.as_deref() {
         return Err(Error::InvalidInput(format!(
-            "cannot safely install the driver package for {kernel}: the running module does not match the retained DKMS build"
+            "cannot safely install the driver package for {}: the running module does not match the retained DKMS build",
+            target.kernel,
         )));
     }
     Ok(())
@@ -432,8 +437,25 @@ pub fn parse_sha256_for_filename(sums_txt: &str, filename: &str) -> Option<Strin
     None
 }
 
+fn download_release_package(url: &str, path: &Path) -> Result<()> {
+    let output = command_output(
+        Command::new("curl")
+            .args(["-fsSL", "-o"])
+            .arg(path)
+            .arg(url),
+    )?;
+    if !output.status.success() {
+        return Err(Error::InvalidInput(format!(
+            "failed to download {url}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
 fn compute_sha256_via_tool(path: &Path) -> Result<String> {
-    let out = run_cmd("sha256sum", &[&path.display().to_string()], &[])?;
+    let input = fs::File::open(path).map_err(|e| crate::safety::map_io_err(path, e))?;
+    let out = command_output(Command::new("sha256sum").stdin(input))?;
     if !out.status.success() {
         return Err(Error::InvalidInput(format!(
             "sha256sum failed on {}: {}",
@@ -453,7 +475,30 @@ fn compute_sha256_via_tool(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const STATUS: &str = "ryzen_smu/0.3.0, kernel, x86_64: installed";
+    const STATUS: &str =
+        "ryzen_smu/0.2.9, kernel, i686: installed\nryzen_smu/0.3.0, kernel, x86_64: installed";
+    const TARGET: DkmsTarget<'_> = DkmsTarget {
+        kernel: "kernel",
+        arch: "x86_64",
+    };
+
+    #[test]
+    fn package_checksum_is_independent_of_filename_encoding() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let tmp = tempfile::tempdir_in(super::super::cmd::trusted_temp_parent().unwrap()).unwrap();
+        for name in [
+            b"archive\\copy".as_slice(),
+            b"package\nname",
+            b"non-utf8-\xff",
+        ] {
+            let path = tmp.path().join(OsStr::from_bytes(name));
+            download_release_package("file:///dev/null", &path).unwrap();
+            assert_eq!(
+                compute_sha256_via_tool(&path).unwrap(),
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            );
+        }
+    }
 
     #[test]
     fn official_package_rejects_its_version_when_the_source_tree_is_zensmu_managed() {
@@ -495,7 +540,7 @@ mod tests {
         for (version, disk) in [("0.3.1", Some("build")), ("0.3.0", None)] {
             let result = activate_verified_package(
                 version,
-                "kernel",
+                TARGET,
                 Some(STATUS),
                 disk,
                 || panic!("verify the disk first"),
@@ -510,7 +555,7 @@ mod tests {
             let mut observed = Some(observed);
             assert!(activate_verified_package(
                 "0.3.0",
-                "kernel",
+                TARGET,
                 Some(STATUS),
                 Some("build"),
                 || observed.take().unwrap(),
@@ -526,7 +571,7 @@ mod tests {
             let state = std::cell::Cell::new(None::<&str>);
             let result = activate_verified_package(
                 "0.3.0",
-                "kernel",
+                TARGET,
                 Some(STATUS),
                 Some("build"),
                 || Ok(state.get().map(str::to_owned)),
@@ -539,7 +584,7 @@ mod tests {
         }
         let error = activate_verified_package(
             "0.3.0",
-            "kernel",
+            TARGET,
             Some(STATUS),
             Some("build"),
             || Ok(None),

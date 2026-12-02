@@ -35,14 +35,13 @@ pub(super) fn run_cmd(
     args: &[&str],
     envs: &[(&str, &str)],
 ) -> Result<std::process::Output> {
-    let mut cmd = Command::new(bin);
-    cmd.args(args);
-    for (k, v) in envs {
-        cmd.env(k, v);
-    }
-    cmd.output().map_err(|e| Error::Io {
-        path: bin.to_string(),
-        source: e,
+    command_output(Command::new(bin).args(args).envs(envs.iter().copied()))
+}
+
+pub(super) fn command_output(command: &mut Command) -> Result<std::process::Output> {
+    command.output().map_err(|source| Error::Io {
+        path: command.get_program().to_string_lossy().into_owned(),
+        source,
     })
 }
 

@@ -1,8 +1,8 @@
 use super::cmd::{require_root, run_cmd};
 use super::dkms::{
     find_all_ryzen_smu_dkms_versions, find_managed_dkms_versions, install_via_dkms,
-    installed_build_id, is_zensmu_managed_modules_load, owns_running_dkms_module, remove_dkms_tree,
-    running_build_id, sync_bundled_dkms, RYZEN_SMU_MODULE_SYSFS,
+    installed_build_id, is_zensmu_managed_modules_load, owns_running_dkms_module, read_dkms_arch,
+    remove_dkms_tree, running_build_id, sync_bundled_dkms, DkmsTarget, RYZEN_SMU_MODULE_SYSFS,
 };
 use super::package::install_via_release_package;
 use super::status::inspect_driver_status;
@@ -204,19 +204,25 @@ pub fn uninstall_driver(
 
     let running = before.loaded || Path::new(RYZEN_SMU_MODULE_SYSFS).is_dir();
     let unload = running
-        && owns_running_dkms_module(
-            before.dkms_status.as_deref(),
-            &before.kernel_release,
-            &targets,
-            running_build_id().as_deref(),
-            |version| {
-                installed_build_id(
-                    version,
-                    &before.kernel_release,
-                    before.module_path.as_deref().map(Path::new),
-                )
-            },
-        );
+        && read_dkms_arch().is_ok_and(|arch| {
+            let target = DkmsTarget {
+                kernel: &before.kernel_release,
+                arch: &arch,
+            };
+            owns_running_dkms_module(
+                before.dkms_status.as_deref(),
+                target,
+                &targets,
+                running_build_id().as_deref(),
+                |version| {
+                    installed_build_id(
+                        version,
+                        target,
+                        before.module_path.as_deref().map(Path::new),
+                    )
+                },
+            )
+        });
     if unload {
         steps.push("modprobe -r ryzen_smu".to_string());
     } else if running {
@@ -266,16 +272,17 @@ pub fn uninstall_driver(
 
     let mut cleanup_errors = Vec::new();
     for (ver, dir) in &targets {
-        if let Err(error) = remove_dkms_tree(ver, dir, |cmd, args| run_cmd(cmd, args, &[])) {
+        if let Err(error) = remove_dkms_tree(ver, dir, force, |cmd, args| run_cmd(cmd, args, &[])) {
             cleanup_errors.push(format!("ryzen_smu/{ver}: {error}"));
         } else {
             changed = true;
         }
     }
     if !cleanup_errors.is_empty() {
+        cleanup_errors.extend(notes);
         return Err(Error::InvalidInput(format!(
-            "DKMS cleanup incomplete, retained the source trees for failed removals: {}",
-            cleanup_errors.join(", ")
+            "DKMS cleanup incomplete: {}",
+            cleanup_errors.join(". ")
         )));
     }
 
