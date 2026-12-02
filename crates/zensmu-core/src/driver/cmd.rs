@@ -60,9 +60,20 @@ pub(super) fn make_temp_dir(prefix: &str) -> Result<PathBuf> {
 }
 
 pub(super) fn trusted_temp_parent() -> Result<PathBuf> {
-    let parent = std::env::temp_dir();
-    check_temp_parent(&parent, unsafe { libc::geteuid() })?;
-    Ok(parent)
+    select_temp_parent(&std::env::temp_dir(), Path::new("/tmp"), unsafe {
+        libc::geteuid()
+    })
+}
+
+pub(super) fn select_temp_parent(preferred: &Path, fallback: &Path, uid: u32) -> Result<PathBuf> {
+    match check_temp_parent(preferred, uid) {
+        Ok(()) => Ok(preferred.to_path_buf()),
+        Err(error) if preferred == fallback => Err(error),
+        Err(_) => {
+            check_temp_parent(fallback, uid)?;
+            Ok(fallback.to_path_buf())
+        }
+    }
 }
 
 pub(super) fn check_temp_parent(parent: &Path, uid: u32) -> Result<()> {

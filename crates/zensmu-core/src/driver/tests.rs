@@ -93,13 +93,61 @@ fn temporary_parent_rejects_rewritable_ancestors_and_symlinks() {
 }
 
 #[test]
+fn unsafe_temp_override_uses_only_a_validated_fallback() {
+    let fixture = tempfile::tempdir().unwrap();
+    let uid = unsafe { libc::geteuid() };
+    let invalid = fixture.path().join("missing");
+    assert_eq!(
+        cmd::select_temp_parent(&invalid, fixture.path(), uid).unwrap(),
+        fixture.path()
+    );
+    assert_eq!(
+        cmd::select_temp_parent(fixture.path(), &invalid, uid).unwrap(),
+        fixture.path()
+    );
+    assert!(cmd::select_temp_parent(&invalid, &invalid, uid).is_err());
+}
+
+#[test]
+fn retry_removes_sources_only_after_confirming_registration_is_absent() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("source");
+    let tree = fixture.path().join("registry");
+    fs::create_dir(&tree).unwrap();
+    let registration = tree.join("ryzen_smu/old");
+    fs::create_dir_all(&registration).unwrap();
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join(ZENSMU_MANAGED_MARKER), "old").unwrap();
+    let attempt = |status_ok| {
+        dkms::remove_dkms_tree_with_registry("old", &source, || Ok(tree.clone()), &mut |_, args| {
+            Ok(dkms_output(args[0] == "status" && status_ok, ""))
+        })
+    };
+    assert!(
+        attempt(true).is_err(),
+        "empty status cannot disown a broken registration"
+    );
+    fs::remove_dir(registration).unwrap();
+    assert!(attempt(false).is_err());
+    assert!(source.is_dir());
+    fs::remove_file(source.join(ZENSMU_MANAGED_MARKER)).unwrap();
+    assert!(
+        attempt(true).is_err(),
+        "an unregistered external tree must be preserved"
+    );
+    fs::write(source.join(ZENSMU_MANAGED_MARKER), "old").unwrap();
+    attempt(true).unwrap();
+    assert!(!source.exists());
+}
+
+#[test]
 fn failed_dkms_removal_keeps_sources() {
     let source = tempfile::tempdir().unwrap();
     let marker = source.path().join(ZENSMU_MANAGED_MARKER);
     fs::write(&marker, "old").unwrap();
     let result = dkms::remove_dkms_tree("old", source.path(), |command, args| {
         assert_eq!(command, "dkms");
-        assert_eq!(args, ["remove", "-m", "ryzen_smu", "-v", "old", "--all"]);
+        assert!(matches!(args[0], "remove" | "status"));
         Ok(dkms_output(false, ""))
     });
     assert!(result.unwrap_err().to_string().contains("mock failure"));
@@ -701,7 +749,8 @@ fn stage_dkms_tree_copies_all_headers_atomically_and_protects_external_trees() {
     fs::write(src.join("LICENSE"), "GPL-2.0\n").unwrap();
     fs::write(src.join("README.md"), "ignored\n").unwrap();
 
-    let staged = dkms::stage_dkms_tree_in(&usr_src, &src, "0.3.0").unwrap();
+    let (version, staged) = dkms::stage_dkms_tree_in(&usr_src, &src, "0.3.0").unwrap();
+    assert_eq!(version, "0.3.0");
     assert_eq!(staged, usr_src.join("ryzen_smu-0.3.0"));
     for expected in [
         "drv.c",
@@ -719,16 +768,23 @@ fn stage_dkms_tree_copies_all_headers_atomically_and_protects_external_trees() {
     let dkms_conf = fs::read_to_string(staged.join("dkms.conf")).unwrap();
     assert!(dkms_conf.contains("MAKE[0]=\"make TARGET=${kernelver}\""));
 
-    // Re-staging an already-managed directory succeeds cleanly and leaves no temp dirs behind.
+    let identical = dkms::stage_dkms_tree_in(&usr_src, &src, "0.3.0").unwrap();
+    assert_eq!(identical, (version, staged.clone()));
+
+    // Existing registrations may still be needed by another kernel.
     fs::write(src.join("extra_header.h"), "#pragma once\n").unwrap();
-    let restaged = dkms::stage_dkms_tree_in(&usr_src, &src, "0.3.0").unwrap();
+    let (rebuilt_version, restaged) = dkms::stage_dkms_tree_in(&usr_src, &src, "0.3.0").unwrap();
+    assert!(rebuilt_version.starts_with("0.3.0.rebuild."));
+    assert_eq!(
+        restaged,
+        usr_src.join(format!("ryzen_smu-{rebuilt_version}"))
+    );
+    assert!(!staged.join("extra_header.h").exists());
     assert!(restaged.join("extra_header.h").is_file());
-    let entries: Vec<_> = fs::read_dir(&usr_src)
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect();
-    assert_eq!(entries, vec!["ryzen_smu-0.3.0".to_string()]);
+    assert_eq!(
+        fs::read_to_string(restaged.join("dkms.conf")).unwrap(),
+        render_dkms_conf(&rebuilt_version)
+    );
 
     // External (unmanaged) directory must never be overwritten.
     let external = usr_src.join("ryzen_smu-0.3.0-ext");

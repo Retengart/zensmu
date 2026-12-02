@@ -7,7 +7,7 @@ use super::status::inspect_driver_status;
 use super::{
     append_secure_boot_hint_if_blocked, ensure_modules_load_step, DistroFamily, DriverActionOutput,
     DriverInstallOptions, DriverStatus, MODPROBE_RYZEN_SMU_CMD, RYZEN_SMU_CHECKSUMS_ASSET,
-    RYZEN_SMU_GITHUB_REPO,
+    RYZEN_SMU_GITHUB_REPO, ZENSMU_MANAGED_MARKER,
 };
 use crate::error::{Error, Result};
 use std::fs;
@@ -150,16 +150,23 @@ pub(super) fn install_via_release_package(
         }
         notes.push(format!("Verified SHA256 ({expected})"));
 
-        let mut had_live_module = before.loaded;
+        let live_id = || {
+            package_live_id(
+                sysfs_path,
+                Path::new(RYZEN_SMU_MODULE_SYSFS),
+                running_build_id,
+            )
+        };
         // Package scripts may reload the module. Inspect again after download
         // and immediately before each package manager invocation.
-        let mut install_package = |bin: &str, args: &[&str], envs: &[(&str, &str)]| {
-            let current = inspect_driver_status(sysfs_path);
-            if current.loaded || Path::new(RYZEN_SMU_MODULE_SYSFS).is_dir() {
+        let install_package = |bin: &str, args: &[&str], envs: &[(&str, &str)]| {
+            check_package_source_ownership(Path::new("/usr/src"), version)?;
+            if let Some(live) = live_id()? {
+                let current = inspect_driver_status(sysfs_path);
                 verify_package_fallback(
                     current.dkms_status.as_deref(),
                     &current.kernel_release,
-                    running_build_id().as_deref(),
+                    Some(&live),
                     |version| {
                         installed_build_id(
                             version,
@@ -168,7 +175,6 @@ pub(super) fn install_via_release_package(
                         )
                     },
                 )?;
-                had_live_module = true;
             }
             run_cmd(bin, args, envs)
         };
@@ -240,28 +246,22 @@ pub(super) fn install_via_release_package(
             &installed.kernel_release,
             installed.module_path.as_deref().map(Path::new),
         );
-        if installed
-            .dkms_status
-            .as_deref()
-            .and_then(|status| installed_version_for_kernel(status, &installed.kernel_release))
-            != Some(version)
-            || disk_id.is_none()
-            || (had_live_module && running_build_id() != disk_id)
-        {
-            return Err(Error::InvalidInput(format!(
-                "release package did not install a verified ryzen_smu/{version} for {}; inspect the DKMS package hook output",
-                installed.kernel_release
-            )));
-        }
-
-        super::configure_autoload_and_modprobe(
-            sysfs_path,
-            opts,
-            before,
-            "package installed",
-            "check Secure Boot / kernel headers / dkms status",
-        )?;
-        Ok(())
+        activate_verified_package(
+            version,
+            &installed.kernel_release,
+            installed.dkms_status.as_deref(),
+            disk_id.as_deref(),
+            live_id,
+            || {
+                super::configure_autoload_and_modprobe(
+                    sysfs_path,
+                    opts,
+                    before,
+                    "package installed",
+                    "check Secure Boot / kernel headers / dkms status",
+                )
+            },
+        )
     })();
 
     let _ = fs::remove_dir_all(&workdir);
@@ -280,6 +280,68 @@ pub(super) fn install_via_release_package(
         notes,
         status: after,
     })
+}
+
+fn check_package_source_ownership(usr_src: &Path, version: &str) -> Result<()> {
+    let sources = usr_src.join(format!("ryzen_smu-{version}"));
+    let marker = sources.join(ZENSMU_MANAGED_MARKER);
+    if marker
+        .try_exists()
+        .map_err(|error| crate::safety::map_io_err(&marker, error))?
+    {
+        return Err(Error::InvalidInput(format!(
+            "cannot install the official ryzen_smu/{version} package over ZenSMU-managed sources at {}",
+            sources.display(),
+        )));
+    }
+    Ok(())
+}
+
+fn package_live_id(
+    interface: &Path,
+    module: &Path,
+    read_id: impl FnOnce() -> Option<String>,
+) -> Result<Option<String>> {
+    for path in [module, interface] {
+        if path
+            .try_exists()
+            .map_err(|error| crate::safety::map_io_err(path, error))?
+        {
+            return read_id().map(Some).ok_or_else(|| {
+                Error::InvalidInput(
+                    "ryzen_smu is present but its running build ID could not be verified".into(),
+                )
+            });
+        }
+    }
+    Ok(None)
+}
+
+fn activate_verified_package(
+    version: &str,
+    kernel: &str,
+    dkms_status: Option<&str>,
+    disk_id: Option<&str>,
+    mut live_id: impl FnMut() -> Result<Option<String>>,
+    activate: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let expected = disk_id
+        .filter(|_| dkms_status.and_then(|s| installed_version_for_kernel(s, kernel)) == Some(version))
+        .ok_or_else(|| Error::InvalidInput(format!(
+            "release package did not install a verified ryzen_smu/{version} for {kernel}; inspect the DKMS package hook output"
+        )))?;
+    if live_id()?.is_some_and(|id| id != expected) {
+        return Err(Error::InvalidInput(format!(
+            "the running module does not match the installed ryzen_smu/{version} for {kernel}"
+        )));
+    }
+    activate()?;
+    if live_id()?.as_deref() != Some(expected) {
+        return Err(Error::InvalidInput(format!(
+            "could not verify that the installed ryzen_smu/{version} is running after modprobe for {kernel}"
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn verify_package_fallback(
@@ -386,4 +448,110 @@ fn compute_sha256_via_tool(path: &Path) -> Result<String> {
         .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
         .map(|h| h.to_ascii_lowercase())
         .ok_or_else(|| Error::InvalidInput("unexpected sha256sum output".to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const STATUS: &str = "ryzen_smu/0.3.0, kernel, x86_64: installed";
+
+    #[test]
+    fn official_package_rejects_its_version_when_the_source_tree_is_zensmu_managed() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("ryzen_smu-0.3.0");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("dkms.conf"), "").unwrap();
+        check_package_source_ownership(dir.path(), "0.3.0").unwrap();
+        fs::write(target.join(ZENSMU_MANAGED_MARKER), "0.3.0").unwrap();
+        assert!(check_package_source_ownership(dir.path(), "0.3.0").is_err());
+        check_package_source_ownership(dir.path(), "0.3.1").unwrap();
+    }
+
+    #[test]
+    fn unreadable_live_identity_is_distinct_from_an_absent_module() {
+        let fixture = tempfile::tempdir().unwrap();
+        let interface = fixture.path().join("driver-interface");
+        let module = fixture.path().join("sys-module");
+        assert!(
+            package_live_id(&interface, &module, || panic!("module is absent"))
+                .unwrap()
+                .is_none()
+        );
+        for path in [&interface, &module] {
+            fs::create_dir(path).unwrap();
+            assert!(package_live_id(&interface, &module, || None).is_err());
+            assert_eq!(
+                package_live_id(&interface, &module, || Some("build".into()))
+                    .unwrap()
+                    .as_deref(),
+                Some("build")
+            );
+            fs::remove_dir(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn activation_requires_the_requested_disk_build_and_a_compatible_running_module() {
+        for (version, disk) in [("0.3.1", Some("build")), ("0.3.0", None)] {
+            let result = activate_verified_package(
+                version,
+                "kernel",
+                Some(STATUS),
+                disk,
+                || panic!("verify the disk first"),
+                || panic!("unverified disk build"),
+            );
+            assert!(result.is_err());
+        }
+        for observed in [
+            Ok(Some("previous".to_string())),
+            Err(Error::InvalidInput("unknown running build".into())),
+        ] {
+            let mut observed = Some(observed);
+            assert!(activate_verified_package(
+                "0.3.0",
+                "kernel",
+                Some(STATUS),
+                Some("build"),
+                || observed.take().unwrap(),
+                || panic!("cannot replace an unverified running module"),
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn absent_module_gets_an_activation_attempt_and_a_fresh_identity_check() {
+        for after in [None, Some("wrong"), Some("build")] {
+            let state = std::cell::Cell::new(None::<&str>);
+            let result = activate_verified_package(
+                "0.3.0",
+                "kernel",
+                Some(STATUS),
+                Some("build"),
+                || Ok(state.get().map(str::to_owned)),
+                || {
+                    state.set(after);
+                    Ok(())
+                },
+            );
+            assert_eq!(result.is_ok(), after == Some("build"));
+        }
+        let error = activate_verified_package(
+            "0.3.0",
+            "kernel",
+            Some(STATUS),
+            Some("build"),
+            || Ok(None),
+            || {
+                Err(Error::DriverNotLoaded {
+                    path: "fixture Secure Boot hint".into(),
+                })
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, Error::DriverNotLoaded {path} if path == "fixture Secure Boot hint")
+        );
+    }
 }

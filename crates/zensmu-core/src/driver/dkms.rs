@@ -303,31 +303,64 @@ fn parse_makefile_version(src_dir: &Path) -> Option<String> {
     None
 }
 
-/// Publish a complete DKMS source tree with one atomic rename. Replacing an
-/// existing managed tree uses an exchange to keep its path connected throughout.
-pub(super) fn stage_dkms_tree_in(usr_src: &Path, src_dir: &Path, version: &str) -> Result<PathBuf> {
+fn rebuild_version(version: &str) -> String {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{version}.rebuild.{stamp}.{}", std::process::id())
+}
+
+fn same_source_files(staged: &Path, existing: &Path) -> io::Result<bool> {
+    let mut matched = 0;
+    for entry in fs::read_dir(existing)? {
+        let entry = entry?;
+        let source = staged.join(entry.file_name());
+        if !entry.file_type()?.is_file()
+            || !source.is_file()
+            || fs::read(source)? != fs::read(entry.path())?
+        {
+            return Ok(false);
+        }
+        matched += 1;
+    }
+    Ok(fs::read_dir(staged)?.collect::<io::Result<Vec<_>>>()?.len() == matched)
+}
+
+fn publish_sources(staged: &Path, destination: &Path) -> io::Result<()> {
+    let from = CString::new(staged.as_os_str().as_bytes())?;
+    let to = CString::new(destination.as_os_str().as_bytes())?;
+    // SAFETY: both paths are NUL-terminated and valid for the duration of the call.
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Reuse identical managed sources or publish a complete tree at a new path.
+/// An occupied directory is never exchanged or taken into our temporary directory.
+pub(super) fn stage_dkms_tree_in(
+    usr_src: &Path,
+    src_dir: &Path,
+    version: &str,
+) -> Result<(String, PathBuf)> {
     if !valid_path_component(version) {
         return Err(Error::InvalidInput(format!(
             "invalid DKMS source version {version:?}"
         )));
     }
-    let dst_dir = usr_src.join(format!("ryzen_smu-{version}"));
     let io_error = |path: &Path, source| Error::Io {
         path: path.display().to_string(),
         source,
-    };
-    let rename_flags = match dst_dir.symlink_metadata() {
-        Ok(metadata) if metadata.is_dir() && dst_dir.join(ZENSMU_MANAGED_MARKER).is_file() => {
-            libc::RENAME_EXCHANGE
-        }
-        Ok(_) => {
-            return Err(Error::InvalidInput(format!(
-                "DKMS sources at {} are managed outside zensmu",
-                dst_dir.display()
-            )));
-        }
-        Err(source) if source.kind() == io::ErrorKind::NotFound => libc::RENAME_NOREPLACE,
-        Err(source) => return Err(io_error(&dst_dir, source)),
     };
     let staged = tempfile::Builder::new()
         .prefix(".zensmu-dkms-")
@@ -358,33 +391,45 @@ pub(super) fn stage_dkms_tree_in(usr_src: &Path, src_dir: &Path, version: &str) 
             )));
         }
     }
-    let config = staged.path().join("dkms.conf");
-    fs::write(&config, render_dkms_conf(version)).map_err(|source| io_error(&config, source))?;
-    let marker = staged.path().join(ZENSMU_MANAGED_MARKER);
-    fs::write(&marker, format!("{version}\n")).map_err(|source| io_error(&marker, source))?;
     fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o755))
         .map_err(|source| io_error(staged.path(), source))?;
-
-    let from = CString::new(staged.path().as_os_str().as_bytes())
-        .expect("the staging directory was created successfully");
-    let to = CString::new(dst_dir.as_os_str().as_bytes())
-        .map_err(|_| Error::InvalidInput("invalid DKMS source directory".into()))?;
-    if unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            rename_flags,
-        )
-    } != 0
-    {
-        return Err(io_error(&dst_dir, io::Error::last_os_error()));
+    let mut candidate = version.to_owned();
+    loop {
+        let config = staged.path().join("dkms.conf");
+        fs::write(&config, render_dkms_conf(&candidate)).map_err(|e| io_error(&config, e))?;
+        let marker = staged.path().join(ZENSMU_MANAGED_MARKER);
+        fs::write(&marker, format!("{candidate}\n")).map_err(|e| io_error(&marker, e))?;
+        let destination = usr_src.join(format!("ryzen_smu-{candidate}"));
+        match publish_sources(staged.path(), &destination) {
+            Ok(()) => {
+                let _ = staged.keep();
+                return Ok((candidate, destination));
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && candidate == version => {
+                if !destination.symlink_metadata().is_ok_and(|s| s.is_dir())
+                    || !destination
+                        .join(ZENSMU_MANAGED_MARKER)
+                        .symlink_metadata()
+                        .is_ok_and(|s| s.is_file())
+                {
+                    return Err(Error::InvalidInput(format!(
+                        "DKMS sources at {} are managed outside zensmu",
+                        destination.display()
+                    )));
+                }
+                if same_source_files(staged.path(), &destination)
+                    .map_err(|e| io_error(&destination, e))?
+                {
+                    return Ok((candidate, destination));
+                }
+                candidate = rebuild_version(version);
+            }
+            Err(e) => return Err(io_error(&destination, e)),
+        }
     }
-    Ok(dst_dir)
 }
 
-fn stage_dkms_tree(src_dir: &Path, version: &str) -> Result<PathBuf> {
+fn stage_dkms_tree(src_dir: &Path, version: &str) -> Result<(String, PathBuf)> {
     stage_dkms_tree_in(Path::new("/usr/src"), src_dir, version)
 }
 
@@ -498,7 +543,9 @@ pub(super) fn installed_build_id(
     if !valid_path_component(version) || !valid_path_component(kernel) {
         return None;
     }
-    let artifacts = Path::new("/var/lib/dkms/ryzen_smu")
+    let artifacts = super::dkms_tree::effective_dkms_tree()
+        .ok()?
+        .join("ryzen_smu")
         .join(version)
         .join(kernel)
         .join(std::env::consts::ARCH)
@@ -698,11 +745,66 @@ pub(super) fn remove_dkms_tree<F>(version: &str, source_dir: &Path, mut run: F) 
 where
     F: FnMut(&str, &[&str]) -> Result<Output>,
 {
-    checked_command(
+    remove_dkms_tree_with_registry(
+        version,
+        source_dir,
+        super::dkms_tree::effective_dkms_tree,
         &mut run,
+    )
+}
+
+pub(super) fn remove_dkms_tree_with_registry<F>(
+    version: &str,
+    source_dir: &Path,
+    registry: impl FnOnce() -> Result<PathBuf>,
+    run: &mut F,
+) -> Result<()>
+where
+    F: FnMut(&str, &[&str]) -> Result<Output>,
+{
+    if !valid_path_component(version) {
+        return Err(Error::InvalidInput(format!(
+            "invalid DKMS version {version:?}"
+        )));
+    }
+    if let Err(error) = checked_command(
+        run,
         "dkms",
         &["remove", "-m", "ryzen_smu", "-v", version, "--all"],
-    )?;
+    ) {
+        // A previous attempt may have deregistered the module before source cleanup failed.
+        // Old DKMS versions omit broken registrations from status, so check the tree as well.
+        let status = run("dkms", &["status", "-m", "ryzen_smu", "-v", version])?;
+        if !status.status.success()
+            || !status.stdout.trim_ascii().is_empty()
+            || !status.stderr.trim_ascii().is_empty()
+        {
+            return Err(error);
+        }
+        let root = registry()?;
+        if !root.is_dir() {
+            return Err(error);
+        }
+        let module_dir = root.join("ryzen_smu");
+        match module_dir.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => match module_dir.join(version).symlink_metadata() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                _ => return Err(error),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err(error),
+        }
+        match source_dir.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Ok(meta)
+                if meta.is_dir()
+                    && source_dir
+                        .join(ZENSMU_MANAGED_MARKER)
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file()) => {}
+            _ => return Err(error),
+        }
+    }
     match fs::remove_dir_all(source_dir) {
         Ok(()) => Ok(()),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -1102,16 +1204,12 @@ pub(super) fn install_via_dkms(
         // DKMS build --force can unbuild an installed version before compiling.
         // Use a separate registration for a rebuild so the active one survives.
         let smu_ver = if opts.force || previous == Some(smu_ver.as_str()) {
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            format!("{smu_ver}.rebuild.{stamp}.{}", std::process::id())
+            rebuild_version(&smu_ver)
         } else {
             smu_ver
         };
 
-        let candidate_sources = stage_dkms_tree(&src_dir, &smu_ver)?;
+        let (smu_ver, candidate_sources) = stage_dkms_tree(&src_dir, &smu_ver)?;
 
         let status_out = run_cmd("dkms", &["status", "-m", "ryzen_smu", "-v", &smu_ver], &[])?;
         let already_added = status_out.status.success()
