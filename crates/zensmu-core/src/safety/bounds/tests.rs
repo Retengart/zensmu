@@ -251,6 +251,18 @@ fn validators_enforce_hard_and_soft_bounds() {
         validate_apu_watts("apu.stapm_w", 115, false),
         Err(Error::ExtremeValueBlocked { .. })
     ));
+    // OEM EC-governed mobile profiles (e.g. Ryzen 9 6900HX factory STAPM=204W, Slow=170W, #24)
+    assert!(matches!(
+        validate_apu_watts("apu.stapm_w", 204, false),
+        Err(Error::ExtremeValueBlocked { .. })
+    ));
+    assert!(validate_apu_watts("apu.stapm_w", 204, true).is_ok());
+    assert!(validate_apu_fast_watts("apu.fast_w", 204, true).is_ok());
+    assert!(validate_apu_watts("apu.stapm_w", APU_POWER_MAX_W, true).is_ok());
+    assert!(matches!(
+        validate_apu_watts("apu.stapm_w", APU_POWER_MAX_W + 1, true),
+        Err(Error::OutOfBounds { .. })
+    ));
     assert!(matches!(
         validate_skin_temp_celsius("apu.apu_skin_temp_c", 85, false),
         Err(Error::ExtremeValueBlocked { .. })

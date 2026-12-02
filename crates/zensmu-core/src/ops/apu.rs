@@ -356,13 +356,24 @@ mod tests {
 
         // Out of hard bounds
         let bad_power = ApuSetRequest {
-            stapm_w: Some(200),
+            stapm_w: Some(APU_POWER_MAX_W + 1),
             ..Default::default()
         };
         assert!(matches!(
             set_apu(&transport, &hw, &bad_power, true, true),
             Err(Error::OutOfBounds { .. })
         ));
+
+        // High OEM factory STAPM/Fast limits (e.g. 204W on Rembrandt 6900HX, #24) require allow_extreme
+        let oem_power = ApuSetRequest {
+            stapm_w: Some(204),
+            ..Default::default()
+        };
+        assert!(matches!(
+            set_apu(&transport, &hw, &oem_power, false, true),
+            Err(Error::ExtremeValueBlocked { .. })
+        ));
+        assert!(set_apu(&transport, &hw, &oem_power, true, true).is_ok());
 
         let bad_skin = ApuSetRequest {
             apu_skin_temp_c: Some(106),

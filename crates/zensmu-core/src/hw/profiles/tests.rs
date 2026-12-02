@@ -258,12 +258,41 @@ fn strix_point_and_strix_halo_profiles_match_zen5_apu_spec() {
     assert!(sh.set_stapm_limit.is_some());
     assert!(sh.set_apu_skin_temp.is_some());
 
-    // Shimada Peak (Threadripper 9000 / PRO 9000WX, RSMU-only on brauliobo/ryzen_smu >= 0.2.0)
+    // Shimada Peak (Threadripper 9000 / PRO 9000WX, RSMU-only, GitHub issue #23)
     let sm = capabilities_for(Codename::ShimadaPeak).unwrap();
     assert!(!sm.is_family_17h);
     assert_eq!(sm.rsp_addrs.rsmu_rsp, Some(0x03B1_0970));
     assert_eq!(sm.rsp_addrs.mp1_rsp, None);
+    assert_eq!(
+        sm.co_bounds,
+        Some(CoBounds {
+            min: -50,
+            max: 50,
+            soft_min: -35,
+        })
+    );
     assert_eq!(sm.test_message_rsmu, Some(OpcodeSpec::rsmu(0x01)));
     assert_eq!(sm.test_message_mp1, None);
-    assert!(sm.set_co_per_core.is_none());
+    assert_eq!(sm.get_co_per_core, Some(OpcodeSpec::rsmu(0xA3)));
+    assert_eq!(sm.set_co_per_core, Some(DualOpcode::rsmu_only(0x06)));
+    assert_eq!(sm.set_co_all_cores, Some(DualOpcode::rsmu_only(0x07)));
+    assert_eq!(sm.set_ppt, Some(DualOpcode::rsmu_only(0x56)));
+    assert_eq!(sm.set_tdc, Some(DualOpcode::rsmu_only(0x57)));
+    assert_eq!(sm.set_edc, Some(DualOpcode::rsmu_only(0x58)));
+    assert_eq!(sm.set_tctl, Some(DualOpcode::rsmu_only(0x59)));
+    assert_eq!(sm.get_pbo_scalar, Some(OpcodeSpec::rsmu(0x6D)));
+    assert_eq!(sm.set_pbo_scalar, Some(DualOpcode::rsmu_only(0x5B)));
+    assert_eq!(sm.set_fmax, Some(OpcodeSpec::rsmu(0x70)));
+    assert_eq!(sm.get_is_overclockable, Some(OpcodeSpec::rsmu(0x6F)));
+    assert_eq!(sm.get_perf_data, Some(OpcodeSpec::rsmu(0x5C)));
+    // 0xA6 is GetLN2Mode on Shimada Peak — must never be wired to Curve Shaper
+    assert_eq!(sm.get_ln2_mode, Some(OpcodeSpec::rsmu(0xA6)));
+    assert!(sm.get_curve_shaper.is_none());
+    assert!(sm.set_curve_shaper.is_none());
+    assert!(sm.get_igpu_co.is_none());
+    assert!(sm.set_igpu_co.is_none());
+    assert!(sm.get_fmax.is_none());
+    assert!(sm.get_expo_active.is_none());
+    assert!(sm.get_fused_ppt.is_none());
+    assert!(sm.get_sustained_power_thm.is_none());
 }

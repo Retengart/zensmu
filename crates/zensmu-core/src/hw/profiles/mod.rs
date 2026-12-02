@@ -706,8 +706,13 @@ fn apu1_strix_halo(codename: Codename) -> CpuCapabilities {
 /// Zen 5 HEDT: Shimada Peak (Threadripper 9000 / PRO 9000WX, sTR5, family `0x1A` model `0x08`).
 ///
 /// Supported by `brauliobo/ryzen_smu >= 0.2.0` (`codename_id = 27`, RSMU RSP `0x03B1_0970`,
-/// MP1 mailbox unavailable). Write opcodes remain `None` until hardware-verified via community
-/// reports (`zensmu report --raw-pm-table --open`).
+/// no MP1 mailbox). Opcodes cross-referenced against `ZenStates-Core`
+/// (`Zen5Settings_ShimadaPeak.cs`) and GitHub issue #23 (Threadripper PRO 9995WX, 12 CCDs /
+/// 96 cores, SMU `115.46.0` — per-core CO read `0xA3` and write `0x06` verified live across
+/// all 96 cores; PBO/status opcodes are RSMU-only from `Zen5Settings_ShimadaPeak.cs`).
+///
+/// NOTE: Do NOT inherit `zen5_desktop()` — RSMU `0xA6` is `GetLN2Mode` on Shimada Peak,
+/// not `SetCurveShaper`, and MP1 is unavailable on this platform.
 fn zen5_shimada_peak(codename: Codename) -> CpuCapabilities {
     CpuCapabilities {
         codename,
@@ -716,29 +721,41 @@ fn zen5_shimada_peak(codename: Codename) -> CpuCapabilities {
             rsmu_rsp: Some(0x03B1_0970),
             mp1_rsp: None,
         },
-        co_bounds: None,
+        co_bounds: Some(CoBounds {
+            min: -50,
+            max: 50,
+            soft_min: -35,
+        }),
         test_message_rsmu: Some(OpcodeSpec::rsmu(0x01)),
         test_message_mp1: None,
-        get_co_per_core: None,
-        set_co_per_core: None,
-        set_co_all_cores: None,
+
+        // Curve Optimizer (RSMU-only; GetDldoPsmMargin is 0xA3, not 0xD5)
+        get_co_per_core: Some(OpcodeSpec::rsmu(0xA3)),
+        set_co_per_core: Some(DualOpcode::rsmu_only(0x06)),
+        set_co_all_cores: Some(DualOpcode::rsmu_only(0x07)),
         get_igpu_co: None,
         set_igpu_co: None,
+
+        // Curve Shaper not listed on Shimada Peak (0xA6 is GetLN2Mode!)
         get_curve_shaper: None,
         set_curve_shaper: None,
-        set_ppt: None,
-        set_tdc: None,
-        set_edc: None,
-        set_tctl: None,
-        get_pbo_scalar: None,
-        set_pbo_scalar: None,
+
+        // PBO Limits & Boost (RSMU-only from Zen5Settings_ShimadaPeak.cs)
+        set_ppt: Some(DualOpcode::rsmu_only(0x56)),
+        set_tdc: Some(DualOpcode::rsmu_only(0x57)),
+        set_edc: Some(DualOpcode::rsmu_only(0x58)),
+        set_tctl: Some(DualOpcode::rsmu_only(0x59)),
+        get_pbo_scalar: Some(OpcodeSpec::rsmu(0x6D)),
+        set_pbo_scalar: Some(DualOpcode::rsmu_only(0x5B)),
         set_pbo_en: None,
         get_fmax: None,
-        set_fmax: None,
-        get_is_overclockable: None,
+        set_fmax: Some(OpcodeSpec::rsmu(0x70)),
+
+        // Read-only info/debug (RSMU-only)
+        get_is_overclockable: Some(OpcodeSpec::rsmu(0x6F)),
         get_expo_active: None,
-        get_ln2_mode: None,
-        get_perf_data: None,
+        get_ln2_mode: Some(OpcodeSpec::rsmu(0xA6)),
+        get_perf_data: Some(OpcodeSpec::rsmu(0x5C)),
         get_fused_ppt: None,
         get_fused_slow: None,
         get_fused_fast: None,
@@ -747,6 +764,7 @@ fn zen5_shimada_peak(codename: Codename) -> CpuCapabilities {
         get_fused_edc: None,
         get_fused_soc_tdc: None,
         get_sustained_power_thm: None,
+
         set_stapm_limit: None,
         set_stapm_time: None,
         set_slow_limit: None,

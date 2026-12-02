@@ -202,4 +202,16 @@ mod tests {
             assert_eq!(topo.core(i).unwrap().smu_mask(false, false), i << 20);
         }
     }
+
+    #[test]
+    fn synthetic_twelve_ccd_shimada_peak_masks() {
+        // 96-core Threadripper PRO 9995WX: 12 CCDs (0..11) x 8 cores
+        let topo = CpuTopology::synthetic(12, 8, 2);
+        assert_eq!(topo.ccd_count, 12);
+        assert_eq!(topo.physical_cores, 96);
+        assert_eq!(topo.logical_cpus, 192);
+        assert_eq!(topo.core(0).unwrap().smu_mask(false, false), 0x0000_0000);
+        assert_eq!(topo.core(88).unwrap().smu_mask(false, false), 0xB000_0000);
+        assert_eq!(topo.core(95).unwrap().smu_mask(false, false), 0xB070_0000);
+    }
 }

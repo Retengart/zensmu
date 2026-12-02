@@ -48,8 +48,11 @@ pub const FMAX_SOFT_MAX_MHZ: u32 = 6200;
 pub const FMAX_SOFT_DELTA_MHZ: u32 = 200;
 
 // --- APU DPTC limit bounds ---
+// Hard ceiling accommodates OEM "unlimited / EC-governed" mobile profiles (e.g. Ryzen 9 6900HX
+// factory STAPM/Fast PPT = 204W, Slow PPT = 170W, GitHub issue #24) so snapshots, rollbacks,
+// and `persist save` never fail, while conservative soft ceilings still require `--allow-extreme`.
 pub const APU_POWER_MIN_W: u32 = 5;
-pub const APU_POWER_MAX_W: u32 = 150;
+pub const APU_POWER_MAX_W: u32 = 500;
 pub const APU_POWER_SOFT_MAX_W: u32 = 100;
 pub const APU_FAST_POWER_SOFT_MAX_W: u32 = 120;
 
@@ -680,7 +683,7 @@ pub fn validate_apu_watts(field: &str, watts: u32, allow_extreme: bool) -> Resul
     )
 }
 
-/// Validate an APU Fast PPT power limit in watts (soft ceiling `120W`, hard ceiling `150W`).
+/// Validate an APU Fast PPT power limit in watts (soft ceiling `120W`, hard ceiling `500W`).
 pub fn validate_apu_fast_watts(field: &str, watts: u32, allow_extreme: bool) -> Result<()> {
     validate_u32_with_soft_max(
         field,
