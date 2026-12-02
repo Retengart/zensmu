@@ -31,31 +31,37 @@ overrides:
 contents:
   - src: build/ryzen_smu_src/drv.c
     dst: "/usr/src/ryzen_smu-${RYZEN_SMU_VERSION}/drv.c"
+    expand: true
     file_info:
       mode: 0644
 
   - src: build/ryzen_smu_src/smu.c
     dst: "/usr/src/ryzen_smu-${RYZEN_SMU_VERSION}/smu.c"
+    expand: true
     file_info:
       mode: 0644
 
   - src: build/ryzen_smu_src/smu.h
     dst: "/usr/src/ryzen_smu-${RYZEN_SMU_VERSION}/smu.h"
+    expand: true
     file_info:
       mode: 0644
 
   - src: build/ryzen_smu_src/Makefile
     dst: "/usr/src/ryzen_smu-${RYZEN_SMU_VERSION}/Makefile"
+    expand: true
     file_info:
       mode: 0644
 
   - src: build/ryzen_smu_src/LICENSE
     dst: "/usr/src/ryzen_smu-${RYZEN_SMU_VERSION}/LICENSE"
+    expand: true
     file_info:
       mode: 0644
 
   - src: build/ryzen_smu_src/dkms.conf
     dst: "/usr/src/ryzen_smu-${RYZEN_SMU_VERSION}/dkms.conf"
+    expand: true
     file_info:
       mode: 0644
 
