@@ -80,7 +80,7 @@ jobs:
           echo "Selected release tags (newest first): ${TAGS[*]}"
           echo "latest_tag=${TAGS[0]}" >> "$GITHUB_OUTPUT"
 
-          # Download oldest-to-newest so newer releases win on identical filenames (e.g. ryzen-smu-dkms)
+          # Download oldest-to-newest so newer releases win on identical filenames
           for (( idx=${#TAGS[@]}-1; idx>=0; idx-- )); do
             TAG="${TAGS[$idx]}"
             echo "Fetching .deb and .rpm assets from release ${TAG}..."
@@ -95,6 +95,19 @@ jobs:
               --dir site/rpm/packages \
               --clobber || true
           done
+
+          # Also index the latest standalone ryzen-smu-dkms packages published by brauliobo/ryzen_smu
+          echo "Fetching latest ryzen-smu-dkms .deb and .rpm from brauliobo/ryzen_smu..."
+          gh release download \
+            --repo "brauliobo/ryzen_smu" \
+            --pattern 'ryzen-smu-dkms*.deb' \
+            --dir site/apt/pool \
+            --clobber || true
+          gh release download \
+            --repo "brauliobo/ryzen_smu" \
+            --pattern 'ryzen-smu-dkms*.rpm' \
+            --dir site/rpm/packages \
+            --clobber || true
 
           DEB_COUNT="$(find site/apt/pool -maxdepth 1 -type f -name '*.deb' | wc -l)"
           RPM_COUNT="$(find site/rpm/packages -maxdepth 1 -type f -name '*.rpm' | wc -l)"

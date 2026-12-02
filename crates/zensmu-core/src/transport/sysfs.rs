@@ -10,9 +10,25 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_SYSFS_PATH: &str = "/sys/kernel/ryzen_smu_drv";
+pub const DEFAULT_IOCTL_PATH: &str = "/dev/ryzen_smu";
 pub const DEFAULT_LOCK_PATH: &str = "/run/lock/zensmu.lock";
 pub const FALLBACK_LOCK_PATH: &str = "/tmp/zensmu.lock";
 pub const MAX_SAFE_PM_TABLE_SIZE: usize = 4096;
+
+/// Linux x86 `_IOWR(0xb7, 0, struct ryzen_smu_transaction)` (`ryzen_smu >= 0.3.0`).
+const RYZEN_SMU_TRANSACTION_IOCTL: libc::c_ulong = 0xC024_B700;
+const TX_KIND_RSMU: u32 = 0;
+const TX_KIND_MP1: u32 = 1;
+const TX_KIND_SMN_READ: u32 = 3;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct RyzenSmuTransaction {
+    kind: u32,
+    selector: u32,
+    status: u32,
+    args: [u32; 6],
+}
 
 fn read_pm_snapshot(mut read: impl FnMut() -> Result<Vec<u8>>) -> Result<Vec<u8>> {
     // A chunked driver can return EAGAIN after replacing a snapshot. Reopen from offset zero.
@@ -25,10 +41,11 @@ fn read_pm_snapshot(mut read: impl FnMut() -> Result<Vec<u8>>) -> Result<Vec<u8>
     read()
 }
 
-/// Real Linux sysfs transport for `/sys/kernel/ryzen_smu_drv`.
+/// Real Linux transport for `/sys/kernel/ryzen_smu_drv` and atomic `/dev/ryzen_smu` ioctl (`>= 0.3.0`).
 #[derive(Debug, Clone)]
 pub struct SysfsTransport {
     sysfs_dir: PathBuf,
+    ioctl_path: Option<PathBuf>,
     lock_path: PathBuf,
     lock_timeout: Duration,
 }
@@ -41,6 +58,11 @@ impl Default for SysfsTransport {
 
 impl SysfsTransport {
     pub fn new(sysfs_dir: PathBuf) -> Self {
+        let ioctl_path = if sysfs_dir == Path::new(DEFAULT_SYSFS_PATH) {
+            Some(PathBuf::from(DEFAULT_IOCTL_PATH))
+        } else {
+            None
+        };
         let lock_path = if Path::new("/run/lock").exists() {
             PathBuf::from(DEFAULT_LOCK_PATH)
         } else {
@@ -48,6 +70,7 @@ impl SysfsTransport {
         };
         Self {
             sysfs_dir,
+            ioctl_path,
             lock_path,
             lock_timeout: Duration::from_secs(5),
         }
@@ -58,8 +81,47 @@ impl SysfsTransport {
         self
     }
 
+    pub fn with_ioctl_path(mut self, ioctl_path: Option<PathBuf>) -> Self {
+        self.ioctl_path = ioctl_path;
+        self
+    }
+
     pub fn sysfs_dir(&self) -> &Path {
         &self.sysfs_dir
+    }
+
+    /// Execute a single atomic transaction via `/dev/ryzen_smu` (`ryzen_smu >= 0.3.0`).
+    ///
+    /// Returns:
+    /// - `Ok(Some(()))` when the kernel completed the ioctl transaction.
+    /// - `Ok(None)` when the device node is absent (`ENOENT`) or unsupported (`ENOTTY`),
+    ///   so callers may safely fall back to the legacy `flock`-serialized sysfs path.
+    /// - `Err(_)` on any other open/ioctl failure — callers MUST NOT replay via sysfs
+    ///   because the SMU command may already have executed.
+    fn try_ioctl(&self, tx: &mut RyzenSmuTransaction) -> Result<Option<()>> {
+        let Some(ref path) = self.ioctl_path else {
+            return Ok(None);
+        };
+        let file = match OpenOptions::new().read(true).write(true).open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(map_io_err(path, e)),
+        };
+        let rc = unsafe {
+            libc::ioctl(
+                file.as_raw_fd(),
+                RYZEN_SMU_TRANSACTION_IOCTL,
+                tx as *mut RyzenSmuTransaction,
+            )
+        };
+        if rc == 0 {
+            return Ok(Some(()));
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ENOTTY) {
+            return Ok(None);
+        }
+        Err(map_io_err(path, err))
     }
 
     fn ensure_loaded(&self) -> Result<()> {
@@ -274,7 +336,30 @@ impl SmuTransport for SysfsTransport {
             )));
         }
 
-        // Hold exclusive cross-process lock across the full 4-step sysfs transaction.
+        // Fast & atomic path: `/dev/ryzen_smu` ioctl (`ryzen_smu >= 0.3.0`).
+        let mut tx = RyzenSmuTransaction {
+            kind: match mailbox {
+                Mailbox::Rsmu => TX_KIND_RSMU,
+                Mailbox::Mp1 => TX_KIND_MP1,
+            },
+            selector: opcode,
+            status: 0,
+            args,
+        };
+        if self.try_ioctl(&mut tx)?.is_some() {
+            let driver_status = SmuStatus::from_raw(tx.status).unwrap_or(SmuStatus::Failed);
+            let hw_status = verify_rsp_smn_addr
+                .and_then(|rsp_addr| self.read_smn(rsp_addr).ok())
+                .and_then(|raw_hw| SmuStatus::from_raw(raw_hw).ok());
+            return Ok(MailboxResponse {
+                driver_status,
+                hw_status,
+                args: tx.args,
+            });
+        }
+
+        // Fallback for legacy drivers (`0.1.7`–`0.2.x`): hold exclusive cross-process lock
+        // across the full 4-step sysfs transaction.
         let _lock = self.acquire_lock()?;
 
         // Step 1: Write all 24 bytes (6 x u32 LE) to smu_args.
@@ -338,6 +423,24 @@ impl SmuTransport for SysfsTransport {
 
     fn read_smn(&self, addr: u32) -> Result<u32> {
         self.ensure_loaded()?;
+        let mut tx = RyzenSmuTransaction {
+            kind: TX_KIND_SMN_READ,
+            selector: addr,
+            status: 0,
+            args: [0; 6],
+        };
+        if self.try_ioctl(&mut tx)?.is_some() {
+            let status = SmuStatus::from_raw(tx.status).unwrap_or(SmuStatus::Failed);
+            if status != SmuStatus::Ok {
+                return Err(Error::Io {
+                    path: DEFAULT_IOCTL_PATH.to_string(),
+                    source: std::io::Error::other(format!(
+                        "SMN read 0x{addr:08X} failed with SMU status {status:?}"
+                    )),
+                });
+            }
+            return Ok(tx.args[0]);
+        }
         let _lock = self.acquire_lock()?;
         self.read_smn_unlocked(addr)
     }
@@ -346,6 +449,12 @@ impl SmuTransport for SysfsTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ryzen_smu_transaction_abi_matches_kernel_layout() {
+        assert_eq!(std::mem::size_of::<RyzenSmuTransaction>(), 36);
+        assert_eq!(RYZEN_SMU_TRANSACTION_IOCTL, 0xC024_B700);
+    }
 
     fn pm_error(kind: ErrorKind) -> Error {
         map_io_err(Path::new("pm_table"), kind.into())

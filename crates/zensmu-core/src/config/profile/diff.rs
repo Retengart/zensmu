@@ -94,11 +94,25 @@ impl Profile {
             push_diff_u32(&mut diffs, "pbo.tdc_a", current.tdc_a, pbo.tdc_a, "A");
             push_diff_u32(&mut diffs, "pbo.edc_a", current.edc_a, pbo.edc_a, "A");
             push_diff_u32(&mut diffs, "pbo.tctl_c", current.tctl_c, pbo.tctl_c, "°C");
-            let cur_scalar = current
-                .pbo_scalar
-                .filter(|s| s.is_finite() && *s >= 0.0)
-                .map(|s| s.round() as u32);
-            push_diff_u32(&mut diffs, "pbo.scalar", cur_scalar, pbo.scalar, "x");
+            let cur_scalar = current.pbo_scalar.filter(|s| s.is_finite() && *s >= 0.0);
+            if let Some(desired) = pbo.scalar {
+                let matches = cur_scalar.is_some_and(|c| (c - desired as f32).abs() <= 0.05);
+                if !matches {
+                    diffs.push(ProfileDiffEntry {
+                        field: "pbo.scalar".into(),
+                        current: cur_scalar
+                            .map(|c| {
+                                if (c - c.round()).abs() <= 0.005 {
+                                    format!("{}x", c.round() as u32)
+                                } else {
+                                    format!("{c:.2}x")
+                                }
+                            })
+                            .unwrap_or_else(|| "unknown".into()),
+                        desired: format!("{desired}x"),
+                    });
+                }
+            }
             push_diff_u32(
                 &mut diffs,
                 "pbo.fmax_mhz",

@@ -312,21 +312,35 @@ fn parses_driver_status_load_and_install_subcommands() {
         }
     ));
 
+    let sync = Cli::try_parse_from(["zensmu", "driver", "sync", "--hook"]).unwrap();
+    assert!(matches!(
+        sync.command,
+        Command::Driver {
+            action: Some(DriverAction::Sync { hook: true })
+        }
+    ));
+
     let uninst =
         Cli::try_parse_from(["zensmu", "driver", "uninstall", "--force", "--dry-run"]).unwrap();
     assert!(uninst.dry_run);
     assert!(matches!(
         uninst.command,
         Command::Driver {
-            action: Some(DriverAction::Uninstall { force: true })
+            action: Some(DriverAction::Uninstall {
+                force: true,
+                hook: false
+            })
         }
     ));
 
-    let rem = Cli::try_parse_from(["zensmu", "driver", "remove"]).unwrap();
+    let rem = Cli::try_parse_from(["zensmu", "driver", "remove", "--hook"]).unwrap();
     assert!(matches!(
         rem.command,
         Command::Driver {
-            action: Some(DriverAction::Uninstall { force: false })
+            action: Some(DriverAction::Uninstall {
+                force: false,
+                hook: true
+            })
         }
     ));
 }

@@ -1,7 +1,7 @@
 use super::cmd::{command_exists, require_root, run_cmd};
 use super::dkms::{
     find_all_ryzen_smu_dkms_versions, find_managed_dkms_versions, install_via_dkms,
-    is_zensmu_managed_modules_load,
+    is_zensmu_managed_modules_load, sync_bundled_dkms,
 };
 use super::package::install_via_release_package;
 use super::status::inspect_driver_status;
@@ -141,13 +141,24 @@ pub fn install_driver(
     }
 
     match effective_method {
-        DriverInstallMethod::Dkms => install_via_dkms(sysfs_path, &before, opts, false),
-        DriverInstallMethod::Source => install_via_dkms(sysfs_path, &before, opts, true),
+        DriverInstallMethod::Dkms => install_via_dkms(sysfs_path, &before, opts, false, true),
+        DriverInstallMethod::Source => install_via_dkms(sysfs_path, &before, opts, true, true),
         DriverInstallMethod::Package => install_via_release_package(sysfs_path, &before, opts),
         DriverInstallMethod::Auto => Err(Error::InvalidInput(
             "unable to resolve driver install method".to_string(),
         )),
     }
+}
+
+/// Synchronize the bundled `/usr/share/zensmu/ryzen_smu-dkms` driver for the running kernel.
+///
+/// Used by package `postinstall`/`post_upgrade` hooks (and manually via `zensmu driver sync`):
+/// never conflicts with external DKMS packages or native in-kernel `ryzen_smu` modules, never
+/// recursively invokes distro package managers, builds before replacing, rolls back on failure,
+/// and prunes stale unused `zensmu`-managed versions after activation succeeds.
+pub fn sync_driver(sysfs_path: &Path, dry_run: bool) -> Result<DriverActionOutput> {
+    let before = inspect_driver_status(sysfs_path);
+    sync_bundled_dkms(sysfs_path, &before, dry_run)
 }
 
 /// Unload and uninstall `ryzen_smu` DKMS registrations managed by `zensmu`

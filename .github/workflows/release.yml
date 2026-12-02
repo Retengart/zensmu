@@ -7,14 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build/publish (e.g. v0.2.0)"
+        description: "Release tag to build/publish (e.g. v0.8.0)"
         required: true
         type: string
-      only_dkms:
-        description: "Only build & attach optional ryzen-smu-dkms (.deb/.rpm) packages"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: write
@@ -25,7 +20,6 @@ env:
 jobs:
   build-and-publish:
     name: Build zensmu Packages (.tar.gz, .deb, .rpm, .pkg.tar.zst)
-    if: ${{ !inputs.only_dkms }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -71,9 +65,9 @@ jobs:
       - name: Build release binaries
         run: cargo build --release --workspace --locked
 
-      - name: Fetch bundled ryzen_smu DKMS sources
+      - name: Fetch verified pinned ryzen_smu DKMS sources
         id: bundled_smu
-        run: bash packaging/nfpm/prepare-ryzen-smu-dkms.sh
+        run: bash packaging/scripts/fetch-ryzen-smu-dkms.sh
 
       - name: Generate shell completions & stage tarball
         env:
@@ -103,15 +97,7 @@ jobs:
             "${STAGE}/packaging/systemd/"
           cp packaging/polkit/org.zensmu.policy "${STAGE}/packaging/polkit/"
           cp packaging/desktop/zensmu-gui.desktop packaging/desktop/zensmu.svg "${STAGE}/packaging/desktop/"
-          cp \
-            build/ryzen_smu_src/drv.c \
-            build/ryzen_smu_src/smu.c \
-            build/ryzen_smu_src/smu.h \
-            build/ryzen_smu_src/Makefile \
-            build/ryzen_smu_src/LICENSE \
-            build/ryzen_smu_src/dkms.conf \
-            build/ryzen_smu_src/VERSION \
-            "${STAGE}/packaging/ryzen_smu-dkms/"
+          cp -a build/ryzen_smu_src/. "${STAGE}/packaging/ryzen_smu-dkms/"
           cp dist/zensmu.1 "${STAGE}/man/zensmu.1"
           cp README.md LICENSE "${STAGE}/"
 
@@ -204,52 +190,3 @@ jobs:
             git commit -m "chore(homebrew): bump formula to ${VERSION}"
             git push origin main
           fi
-
-  build-ryzen-smu-dkms:
-    name: Build Standalone ryzen-smu-dkms Packages (.deb, .rpm)
-    needs: [build-and-publish]
-    if: ${{ always() && (needs.build-and-publish.result == 'success' || needs.build-and-publish.result == 'skipped') }}
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Resolve release tag
-        id: meta
-        run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-
-      - name: Install nFPM
-        run: |
-          NFPM_VER="2.41.2"
-          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VER}/nfpm_${NFPM_VER}_Linux_x86_64.tar.gz" \
-            | sudo tar -xz -C /usr/local/bin nfpm
-
-      - name: Fetch brauliobo/ryzen_smu and prepare DKMS package files
-        id: smu
-        run: bash packaging/nfpm/prepare-ryzen-smu-dkms.sh
-
-      - name: Build ryzen-smu-dkms .deb and .rpm packages
-        env:
-          RYZEN_SMU_VERSION: ${{ steps.smu.outputs.version }}
-        run: |
-          nfpm package --config packaging/nfpm/ryzen-smu-dkms.yaml --packager deb \
-            --target "dist/ryzen-smu-dkms_${RYZEN_SMU_VERSION}_all.deb"
-          nfpm package --config packaging/nfpm/ryzen-smu-dkms.yaml --packager rpm \
-            --target "dist/ryzen-smu-dkms-${RYZEN_SMU_VERSION}-1.noarch.rpm"
-          (cd dist && sha256sum "ryzen-smu-dkms_${RYZEN_SMU_VERSION}_all.deb" "ryzen-smu-dkms-${RYZEN_SMU_VERSION}-1.noarch.rpm" > ryzen-smu-dkms.SHA256SUMS.txt)
-          cat dist/ryzen-smu-dkms.SHA256SUMS.txt
-
-      - name: Attach ryzen-smu-dkms packages to GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          RYZEN_SMU_VERSION: ${{ steps.smu.outputs.version }}
-        run: |
-          FILES=(
-            "dist/ryzen-smu-dkms_${RYZEN_SMU_VERSION}_all.deb"
-            "dist/ryzen-smu-dkms-${RYZEN_SMU_VERSION}-1.noarch.rpm"
-            "dist/ryzen-smu-dkms.SHA256SUMS.txt"
-          )
-          gh release upload "${TAG}" "${FILES[@]}" --clobber

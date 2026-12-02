@@ -29,9 +29,10 @@ pub use distro::{
 };
 pub use dkms::{
     dkms_prereq_command, find_all_ryzen_smu_dkms_versions, find_managed_dkms_versions,
-    kernel_headers_exist, read_arch_kernel_pkgbase, render_dkms_conf,
+    has_external_dkms_tree, is_native_kernel_module, kernel_headers_exist,
+    read_arch_kernel_pkgbase, render_dkms_conf,
 };
-pub use lifecycle::{install_driver, load_driver, uninstall_driver};
+pub use lifecycle::{install_driver, load_driver, sync_driver, uninstall_driver};
 pub use lockdown::{
     detect_secure_boot, parse_lockdown_mode, parse_mokutil_sb_state, parse_secure_boot_efivar,
     secure_boot_status_from, SecureBootStatus, BLOCKS_UNSIGNED_MODULES_SUFFIX,
@@ -42,9 +43,41 @@ pub use status::{driver_remediation_hint, format_driver_remediation_hint, inspec
 
 /// Maintained `ryzen_smu` DKMS fork (`brauliobo/ryzen_smu`, v0.2.0+: Zen 5 / Krackan / Gorgon /
 /// Fire Range / Shimada Peak, mailbox safety & `bin_attribute` PM table, clang kernel support).
+pub const RYZEN_SMU_GITHUB_REPO: &str = "brauliobo/ryzen_smu";
 pub const RYZEN_SMU_UPSTREAM_REPO: &str = "https://github.com/brauliobo/ryzen_smu";
 pub const RYZEN_SMU_UPSTREAM_GIT: &str = "https://github.com/brauliobo/ryzen_smu.git";
 pub const RYZEN_SMU_CHECKSUMS_ASSET: &str = "ryzen-smu-dkms.SHA256SUMS.txt";
+
+const RYZEN_SMU_LOCKFILE: &str = include_str!("../../../../packaging/ryzen_smu.lock");
+
+/// Pinned `brauliobo/ryzen_smu` release metadata parsed from `packaging/ryzen_smu.lock`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedDriverRelease {
+    pub repo: &'static str,
+    pub version: &'static str,
+    pub tag: &'static str,
+    pub commit: &'static str,
+    pub src_sha256: &'static str,
+}
+
+fn lockfile_field(key: &str) -> Option<&'static str> {
+    RYZEN_SMU_LOCKFILE.lines().find_map(|line| {
+        let trimmed = line.trim();
+        let rest = trimmed.strip_prefix(key)?.strip_prefix('=')?;
+        Some(rest.trim().trim_matches('"'))
+    })
+}
+
+/// Return the pinned `ryzen_smu` release coordinates from `packaging/ryzen_smu.lock`.
+pub fn pinned_driver_release() -> PinnedDriverRelease {
+    PinnedDriverRelease {
+        repo: lockfile_field("RYZEN_SMU_REPO").unwrap_or(RYZEN_SMU_GITHUB_REPO),
+        version: lockfile_field("RYZEN_SMU_VERSION").unwrap_or("0.3.0"),
+        tag: lockfile_field("RYZEN_SMU_TAG").unwrap_or("v0.3.0"),
+        commit: lockfile_field("RYZEN_SMU_COMMIT").unwrap_or(""),
+        src_sha256: lockfile_field("RYZEN_SMU_SRC_SHA256").unwrap_or(""),
+    }
+}
 
 /// Bundled `ryzen_smu` DKMS source directory shipped by `zensmu` packages.
 pub const BUNDLED_DKMS_SRC_DIR: &str = "/usr/share/zensmu/ryzen_smu-dkms";

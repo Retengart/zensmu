@@ -428,3 +428,31 @@ fn validate_for_matches_live_op_bounds_on_edge_cases() {
     ));
     assert!(cez_profile.validate_for(Codename::Cezanne, 8, true).is_ok());
 }
+
+#[test]
+fn diff_against_detects_fractional_pbo_scalar_drift_without_integer_rounding() {
+    let mut snap = SmuStateSnapshot::new(Codename::GraniteRidge, 8);
+    snap.pbo_scalar = Some(2.4);
+    let profile = Profile {
+        schema: PROFILE_SCHEMA_VERSION,
+        target: ProfileTarget {
+            codename: Codename::GraniteRidge,
+            physical_cores: Some(8),
+        },
+        curve_optimizer: None,
+        curve_shaper: None,
+        pbo: Some(PboProfile {
+            scalar: Some(2),
+            ..PboProfile::default()
+        }),
+        apu: None,
+    };
+    let diffs = profile.diff_against(&snap);
+    assert_eq!(diffs.len(), 1);
+    assert_eq!(diffs[0].field, "pbo.scalar");
+    assert_eq!(diffs[0].current, "2.40x");
+    assert_eq!(diffs[0].desired, "2x");
+
+    snap.pbo_scalar = Some(2.02);
+    assert!(profile.diff_against(&snap).is_empty());
+}

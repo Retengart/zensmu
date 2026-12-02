@@ -3,9 +3,9 @@ use super::status::inspect_driver_status;
 use super::{
     append_secure_boot_hint_if_blocked, ensure_modules_load_step, DistroFamily, DriverActionOutput,
     DriverInstallOptions, DriverStatus, MODPROBE_RYZEN_SMU_CMD, RYZEN_SMU_CHECKSUMS_ASSET,
+    RYZEN_SMU_GITHUB_REPO,
 };
 use crate::error::{Error, Result};
-use crate::report::GITHUB_REPO;
 use std::fs;
 use std::path::Path;
 
@@ -21,8 +21,10 @@ pub(super) fn install_via_release_package(
         ))
     })?;
     let api_url = match &opts.release_tag {
-        Some(tag) => format!("https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{tag}"),
-        None => format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest"),
+        Some(tag) => {
+            format!("https://api.github.com/repos/{RYZEN_SMU_GITHUB_REPO}/releases/tags/{tag}")
+        }
+        None => format!("https://api.github.com/repos/{RYZEN_SMU_GITHUB_REPO}/releases/latest"),
     };
 
     let mut steps = vec![

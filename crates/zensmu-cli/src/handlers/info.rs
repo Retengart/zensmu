@@ -141,7 +141,38 @@ pub(super) fn cmd_driver(cli: &Cli, action: Option<&DriverAction>) -> Result<Cli
             }
             Ok(CliOutcome::Success)
         }
-        DriverAction::Uninstall { force } => {
+        DriverAction::Sync { hook } => {
+            if *hook {
+                match driver::sync_driver(&sp, cli.dry_run) {
+                    Ok(out) => {
+                        for note in &out.notes {
+                            if !out.loaded || note.contains("not found") || note.contains("keeping")
+                            {
+                                eprintln!("zensmu: {note}");
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("zensmu: {err}");
+                    }
+                }
+                return Ok(CliOutcome::Success);
+            }
+            let out = driver::sync_driver(&sp, cli.dry_run)?;
+            if cli.json {
+                print_json(&out);
+            } else {
+                print_driver_action(&out);
+            }
+            Ok(CliOutcome::Success)
+        }
+        DriverAction::Uninstall { force, hook } => {
+            if *hook {
+                if let Err(err) = driver::uninstall_driver(&sp, false, cli.dry_run) {
+                    eprintln!("zensmu: {err}");
+                }
+                return Ok(CliOutcome::Success);
+            }
             let out = driver::uninstall_driver(&sp, *force, cli.dry_run)?;
             if cli.json {
                 print_json(&out);

@@ -2,10 +2,10 @@ use super::cmd::{command_exists, ensure_command_available, make_temp_dir, requir
 use super::lifecycle::load_driver;
 use super::status::inspect_driver_status;
 use super::{
-    append_secure_boot_hint_if_blocked, ensure_modules_load_step, DistroFamily, DriverActionOutput,
-    DriverInstallOptions, DriverStatus, BUNDLED_DKMS_SRC_DIR, MODPROBE_RYZEN_SMU_CMD,
-    RYZEN_SMU_UPSTREAM_GIT, RYZEN_SMU_UPSTREAM_REPO, ZENSMU_MANAGED_MARKER,
-    ZENSMU_MODULES_LOAD_MARKER,
+    append_secure_boot_hint_if_blocked, ensure_modules_load_step, pinned_driver_release,
+    DistroFamily, DriverActionOutput, DriverInstallMethod, DriverInstallOptions, DriverStatus,
+    BUNDLED_DKMS_SRC_DIR, MODPROBE_RYZEN_SMU_CMD, RYZEN_SMU_UPSTREAM_GIT, RYZEN_SMU_UPSTREAM_REPO,
+    ZENSMU_MANAGED_MARKER, ZENSMU_MODULES_LOAD_MARKER,
 };
 use crate::error::{Error, Result};
 use std::fs;
@@ -13,12 +13,16 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Render the standard `dkms.conf` for `ryzen_smu` at a given DKMS version.
+/// Render the canonical `dkms.conf` for `ryzen_smu` at a given DKMS version.
+///
+/// Delegates to `ryzen_smu`'s own `Makefile` (`TARGET=${kernelver}`) so
+/// Clang/LLVM-built kernels (e.g. CachyOS/Bazzite) auto-detect `LLVM=1`.
 pub fn render_dkms_conf(version: &str) -> String {
     format!(
         "PACKAGE_NAME=\"ryzen_smu\"\n\
          PACKAGE_VERSION=\"{version}\"\n\
-         MAKE[0]=\"make -C $kernel_source_dir M=$dkms_tree/$PACKAGE_NAME/$PACKAGE_VERSION/build modules\"\n\
+         MAKE[0]=\"make TARGET=${{kernelver}}\"\n\
+         CLEAN=\"make clean\"\n\
          BUILT_MODULE_NAME[0]=\"ryzen_smu\"\n\
          DEST_MODULE_LOCATION[0]=\"/kernel/drivers/ryzen_smu\"\n\
          AUTOINSTALL=\"yes\"\n"
@@ -250,8 +254,53 @@ fn ensure_dkms_prerequisites(
     Ok(())
 }
 
-fn stage_dkms_tree(src_dir: &Path, version: &str) -> Result<PathBuf> {
-    let dst_dir = Path::new("/usr/src").join(format!("ryzen_smu-{version}"));
+/// Check whether any externally managed (non-`zensmu`) `/usr/src/ryzen_smu-*`
+/// DKMS source directory exists under `usr_src`.
+pub fn has_external_dkms_tree(usr_src: &Path) -> bool {
+    find_all_ryzen_smu_dkms_versions(usr_src)
+        .into_iter()
+        .any(|(_, dir)| !dir.join(ZENSMU_MANAGED_MARKER).is_file())
+}
+
+/// Return `true` when `modinfo -n ryzen_smu` points to a kernel-shipped module
+/// rather than a DKMS or `extra/` out-of-tree build.
+pub fn is_native_kernel_module(module_path: Option<&str>) -> bool {
+    match module_path {
+        Some(path) if !path.is_empty() => !path.contains("/dkms/") && !path.contains("/extra/"),
+        _ => false,
+    }
+}
+
+/// Top-level files copied when staging a `ryzen_smu` DKMS source tree.
+/// Matches all `*.c` / `*.h` sources plus `Makefile`, `LICENSE`, and `VERSION`
+/// so new upstream headers (e.g. `ryzen_smu_ioctl.h`) never need code edits.
+fn is_dkms_source_file(name: &str) -> bool {
+    name.ends_with(".c")
+        || name.ends_with(".h")
+        || matches!(name, "Makefile" | "LICENSE" | "VERSION")
+}
+
+fn parse_makefile_version(src_dir: &Path) -> Option<String> {
+    let contents = fs::read_to_string(src_dir.join("Makefile")).ok()?;
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("VERSION") {
+            if let Some(val) = rest.trim_start().strip_prefix(":=") {
+                let ver = val.trim();
+                if !ver.is_empty() {
+                    return Some(ver.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Stage a complete `ryzen_smu` DKMS source tree into `<usr_src>/ryzen_smu-<version>`
+/// atomically via a sibling temporary directory so an interrupted copy can never leave
+/// an unmarked directory behind that blocks subsequent installs.
+pub(super) fn stage_dkms_tree_in(usr_src: &Path, src_dir: &Path, version: &str) -> Result<PathBuf> {
+    let dst_dir = usr_src.join(format!("ryzen_smu-{version}"));
     let marker_path = dst_dir.join(ZENSMU_MANAGED_MARKER);
     if dst_dir.exists() && !marker_path.is_file() {
         return Err(Error::InvalidInput(format!(
@@ -259,34 +308,96 @@ fn stage_dkms_tree(src_dir: &Path, version: &str) -> Result<PathBuf> {
             dst_dir.display(),
         )));
     }
-    fs::create_dir_all(&dst_dir).map_err(|source| Error::Io {
-        path: dst_dir.display().to_string(),
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let staging_dir = usr_src.join(format!(
+        ".ryzen_smu-{version}.staging.{}.{stamp}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&staging_dir).map_err(|source| Error::Io {
+        path: staging_dir.display().to_string(),
         source,
     })?;
 
-    for file in ["drv.c", "smu.c", "smu.h", "Makefile", "LICENSE"] {
-        let src_file = src_dir.join(file);
-        if src_file.is_file() {
-            let dst_file = dst_dir.join(file);
-            fs::copy(&src_file, &dst_file).map_err(|source| Error::Io {
+    let populate = (|| -> Result<()> {
+        let entries = fs::read_dir(src_dir).map_err(|source| Error::Io {
+            path: src_dir.display().to_string(),
+            source,
+        })?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !is_dkms_source_file(name) {
+                continue;
+            }
+            let dst_file = staging_dir.join(name);
+            fs::copy(&path, &dst_file).map_err(|source| Error::Io {
                 path: dst_file.display().to_string(),
                 source,
             })?;
         }
+
+        let dkms_conf_path = staging_dir.join("dkms.conf");
+        fs::write(&dkms_conf_path, render_dkms_conf(version)).map_err(|source| Error::Io {
+            path: dkms_conf_path.display().to_string(),
+            source,
+        })?;
+
+        let staged_marker = staging_dir.join(ZENSMU_MANAGED_MARKER);
+        fs::write(&staged_marker, format!("{version}\n")).map_err(|source| Error::Io {
+            path: staged_marker.display().to_string(),
+            source,
+        })?;
+        Ok(())
+    })();
+
+    if let Err(err) = populate {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(err);
     }
 
-    let dkms_conf_path = dst_dir.join("dkms.conf");
-    fs::write(&dkms_conf_path, render_dkms_conf(version)).map_err(|source| Error::Io {
-        path: dkms_conf_path.display().to_string(),
-        source,
-    })?;
-
-    fs::write(&marker_path, format!("{version}\n")).map_err(|source| Error::Io {
-        path: marker_path.display().to_string(),
-        source,
-    })?;
+    if dst_dir.exists() {
+        let backup_dir = usr_src.join(format!(
+            ".ryzen_smu-{version}.backup.{}.{stamp}",
+            std::process::id()
+        ));
+        fs::rename(&dst_dir, &backup_dir).map_err(|source| {
+            let _ = fs::remove_dir_all(&staging_dir);
+            Error::Io {
+                path: dst_dir.display().to_string(),
+                source,
+            }
+        })?;
+        if let Err(source) = fs::rename(&staging_dir, &dst_dir) {
+            let _ = fs::rename(&backup_dir, &dst_dir);
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(Error::Io {
+                path: dst_dir.display().to_string(),
+                source,
+            });
+        }
+        let _ = fs::remove_dir_all(&backup_dir);
+    } else if let Err(source) = fs::rename(&staging_dir, &dst_dir) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(Error::Io {
+            path: dst_dir.display().to_string(),
+            source,
+        });
+    }
 
     Ok(dst_dir)
+}
+
+fn stage_dkms_tree(src_dir: &Path, version: &str) -> Result<PathBuf> {
+    stage_dkms_tree_in(Path::new("/usr/src"), src_dir, version)
 }
 
 fn installed_entry(line: &str) -> Option<(&str, &str)> {
@@ -496,15 +607,149 @@ where
     pruned
 }
 
+fn no_op_sync_output(
+    before: &DriverStatus,
+    dry_run: bool,
+    note: impl Into<String>,
+) -> DriverActionOutput {
+    DriverActionOutput {
+        action: "sync".to_string(),
+        dry_run,
+        method: "dkms".to_string(),
+        changed: false,
+        loaded: before.loaded,
+        autoload_configured: before.autoload_configured,
+        steps: Vec::new(),
+        notes: vec![note.into()],
+        status: before.clone(),
+    }
+}
+
+fn best_effort_modprobe(sysfs_path: &Path, before: &DriverStatus, dry_run: bool) {
+    if !dry_run && !before.loaded && command_exists("modprobe") {
+        let _ = run_cmd("modprobe", &["ryzen_smu"], &[]);
+        let _ = sysfs_path.exists();
+    }
+}
+
+/// Synchronize bundled `/usr/share/zensmu/ryzen_smu-dkms` sources with DKMS for
+/// the running kernel without interfering with external DKMS packages, native
+/// kernel modules, or active distro package-manager locks.
+pub(super) fn sync_bundled_dkms(
+    sysfs_path: &Path,
+    before: &DriverStatus,
+    dry_run: bool,
+) -> Result<DriverActionOutput> {
+    let bundled_dir = Path::new(BUNDLED_DKMS_SRC_DIR);
+    let version_path = bundled_dir.join("VERSION");
+    if !bundled_dir.join("dkms.conf").is_file() || !version_path.is_file() {
+        return Ok(no_op_sync_output(
+            before,
+            dry_run,
+            format!("No bundled DKMS sources found in {BUNDLED_DKMS_SRC_DIR}."),
+        ));
+    }
+    let smu_ver = fs::read_to_string(&version_path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let Some(smu_ver) = smu_ver else {
+        return Ok(no_op_sync_output(
+            before,
+            dry_run,
+            format!("Bundled VERSION file in {BUNDLED_DKMS_SRC_DIR} is empty."),
+        ));
+    };
+
+    let usr_src = Path::new("/usr/src");
+    if has_external_dkms_tree(usr_src) {
+        best_effort_modprobe(sysfs_path, before, dry_run);
+        return Ok(no_op_sync_output(
+            before,
+            dry_run,
+            "External ryzen_smu DKMS package detected; leaving it untouched.",
+        ));
+    }
+
+    if is_native_kernel_module(before.module_path.as_deref()) {
+        best_effort_modprobe(sysfs_path, before, dry_run);
+        return Ok(no_op_sync_output(
+            before,
+            dry_run,
+            "Running kernel ships ryzen_smu natively outside DKMS; leaving it untouched.",
+        ));
+    }
+
+    if !command_exists("dkms") {
+        return Ok(no_op_sync_output(
+            before,
+            dry_run,
+            "'dkms' not found; install dkms + kernel headers and run 'sudo zensmu driver install' to build ryzen_smu.",
+        ));
+    }
+
+    let previous = match previous_for_replacement(
+        before.loaded || before.module_installed,
+        before.dkms_status.as_deref(),
+        &before.kernel_release,
+    ) {
+        Ok(prev) => prev,
+        Err(_) => {
+            return Ok(no_op_sync_output(
+                before,
+                dry_run,
+                format!(
+                    "keeping the existing module for {}; no installed DKMS version available for rollback.",
+                    before.kernel_release
+                ),
+            ));
+        }
+    };
+
+    let managed_target = usr_src
+        .join(format!("ryzen_smu-{smu_ver}"))
+        .join(ZENSMU_MANAGED_MARKER)
+        .is_file();
+    if managed_target && previous == Some(smu_ver.as_str()) {
+        best_effort_modprobe(sysfs_path, before, dry_run);
+        let after = if dry_run {
+            before.clone()
+        } else {
+            inspect_driver_status(sysfs_path)
+        };
+        return Ok(no_op_sync_output(
+            &after,
+            dry_run,
+            format!(
+                "Bundled ryzen_smu/{smu_ver} is already installed for kernel {}.",
+                before.kernel_release
+            ),
+        ));
+    }
+
+    let opts = DriverInstallOptions {
+        method: DriverInstallMethod::Dkms,
+        release_tag: None,
+        configure_autoload: true,
+        force: false,
+        dry_run,
+    };
+    let mut out = install_via_dkms(sysfs_path, before, &opts, false, false)?;
+    out.action = "sync".to_string();
+    Ok(out)
+}
+
 pub(super) fn install_via_dkms(
     sysfs_path: &Path,
     before: &DriverStatus,
     opts: &DriverInstallOptions,
     force_upstream: bool,
+    install_prereqs: bool,
 ) -> Result<DriverActionOutput> {
     let bundled_dir = Path::new(BUNDLED_DKMS_SRC_DIR);
     let use_bundled = !force_upstream && bundled_dir.join("dkms.conf").is_file();
     let method_label = if use_bundled { "dkms" } else { "source" };
+    let pinned = pinned_driver_release();
     let previous = previous_for_replacement(
         before.loaded || before.module_installed,
         before.dkms_status.as_deref(),
@@ -519,7 +764,7 @@ pub(super) fn install_via_dkms(
         || (need_git && !command_exists("git"))
         || !before.kernel_headers_installed;
 
-    if missing_prereqs {
+    if install_prereqs && missing_prereqs {
         let arch_pkgbase = if before.distro_family == DistroFamily::Arch {
             read_arch_kernel_pkgbase(&before.kernel_release)
         } else {
@@ -539,6 +784,12 @@ pub(super) fn install_via_dkms(
         steps.push(format!(
             "Stage bundled DKMS sources from {BUNDLED_DKMS_SRC_DIR} into /usr/src/ryzen_smu-<ver>"
         ));
+    } else if !force_upstream {
+        steps.push(format!(
+            "git clone --depth 1 --branch {} {RYZEN_SMU_UPSTREAM_GIT} <tmpdir>",
+            pinned.tag
+        ));
+        steps.push("Stage DKMS sources + dkms.conf into /usr/src/ryzen_smu-<ver>".to_string());
     } else {
         steps.push(format!(
             "git clone --depth 1 {RYZEN_SMU_UPSTREAM_GIT} <tmpdir>"
@@ -555,6 +806,11 @@ pub(super) fn install_via_dkms(
         let mut dry_notes = vec![if use_bundled {
             format!(
                 "Dry-run only: will build via DKMS from bundled sources in {BUNDLED_DKMS_SRC_DIR}."
+            )
+        } else if !force_upstream {
+            format!(
+                "Dry-run only: will clone {RYZEN_SMU_UPSTREAM_REPO} ({}) and build via DKMS.",
+                pinned.tag
             )
         } else {
             format!("Dry-run only: will clone {RYZEN_SMU_UPSTREAM_REPO} and build via DKMS.")
@@ -576,7 +832,9 @@ pub(super) fn install_via_dkms(
     require_root("building and installing ryzen_smu via DKMS")?;
 
     let mut notes = Vec::new();
-    ensure_dkms_prerequisites(before, need_git, &mut notes)?;
+    if install_prereqs {
+        ensure_dkms_prerequisites(before, need_git, &mut notes)?;
+    }
 
     if need_git {
         ensure_command_available("git", "install `git` first")?;
@@ -593,7 +851,7 @@ pub(super) fn install_via_dkms(
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "0.2.2".to_string());
+                .unwrap_or_else(|| pinned.version.to_string());
             (bundled_dir.to_path_buf(), ver)
         } else {
             let workdir = make_temp_dir("zensmu-driver-src")?;
@@ -601,35 +859,54 @@ pub(super) fn install_via_dkms(
             let clone_str = clone_dir.display().to_string();
             temp_dir = Some(workdir);
 
-            let clone_out = run_cmd("git", &["clone", RYZEN_SMU_UPSTREAM_GIT, &clone_str], &[])?;
+            let clone_args: Vec<&str> = if force_upstream {
+                vec!["clone", RYZEN_SMU_UPSTREAM_GIT, &clone_str]
+            } else {
+                vec![
+                    "clone",
+                    "--depth",
+                    "1",
+                    "--branch",
+                    pinned.tag,
+                    RYZEN_SMU_UPSTREAM_GIT,
+                    &clone_str,
+                ]
+            };
+            let clone_out = run_cmd("git", &clone_args, &[])?;
             if !clone_out.status.success() {
                 return Err(Error::InvalidInput(format!(
                     "git clone failed: {}",
                     String::from_utf8_lossy(&clone_out.stderr).trim()
                 )));
             }
-            let rev = run_cmd(
-                "git",
-                &["-C", &clone_str, "rev-list", "--count", "HEAD"],
-                &[],
-            )
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
-            let sha = run_cmd(
-                "git",
-                &["-C", &clone_str, "rev-parse", "--short=7", "HEAD"],
-                &[],
-            )
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
+            let base_ver =
+                parse_makefile_version(&clone_dir).unwrap_or_else(|| pinned.version.to_string());
+            let ver = if !force_upstream {
+                base_ver
+            } else {
+                let rev = run_cmd(
+                    "git",
+                    &["-C", &clone_str, "rev-list", "--count", "HEAD"],
+                    &[],
+                )
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty());
+                let sha = run_cmd(
+                    "git",
+                    &["-C", &clone_str, "rev-parse", "--short=7", "HEAD"],
+                    &[],
+                )
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty());
 
-            let ver = match (rev, sha) {
-                (Some(r), Some(s)) => format!("0.2.2.r{r}.g{s}"),
-                _ => "0.2.2".to_string(),
+                match (rev, sha) {
+                    (Some(r), Some(s)) => format!("{base_ver}.r{r}.g{s}"),
+                    _ => base_ver,
+                }
             };
             (clone_dir, ver)
         };

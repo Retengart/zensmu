@@ -95,24 +95,15 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/zensmu-gui.desktop
 %post
 %systemd_post zensmu-apply.service
 %systemd_user_post zensmu-record.service zensmu-exporter.service
-if [ -f /usr/share/zensmu/ryzen_smu-dkms/dkms.conf ] && command -v dkms >/dev/null 2>&1; then
-    sh /usr/share/zensmu/ryzen_smu-dkms/postinstall.sh >/dev/null 2>&1 || true
+if [ -x %{_bindir}/zensmu ]; then
+    %{_bindir}/zensmu driver sync --hook || true
 fi
 
 %preun
 %systemd_preun zensmu-apply.service
 %systemd_user_preun zensmu-record.service zensmu-exporter.service
-if [ "$1" -eq 0 ]; then
-    for dir in /usr/src/ryzen_smu-*; do
-        [ -f "${dir}/.zensmu-managed" ] || continue
-        ver="${dir#/usr/src/ryzen_smu-}"
-        command -v modprobe >/dev/null 2>&1 && modprobe -r ryzen_smu >/dev/null 2>&1 || true
-        command -v dkms >/dev/null 2>&1 && dkms remove -m ryzen_smu -v "${ver}" --all >/dev/null 2>&1 || true
-        rm -rf "${dir}"
-    done
-    if [ -f /etc/modules-load.d/ryzen_smu.conf ] && grep -q '^# Managed by zensmu' /etc/modules-load.d/ryzen_smu.conf 2>/dev/null; then
-        rm -f /etc/modules-load.d/ryzen_smu.conf
-    fi
+if [ "$1" -eq 0 ] && [ -x %{_bindir}/zensmu ]; then
+    %{_bindir}/zensmu driver uninstall --hook || true
 fi
 
 %postun

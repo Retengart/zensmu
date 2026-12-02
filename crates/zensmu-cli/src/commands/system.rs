@@ -58,12 +58,23 @@ pub enum DriverAction {
         force: bool,
     },
 
+    /// Sync bundled ryzen_smu DKMS sources for the running kernel (used by package hooks; requires root)
+    Sync {
+        /// Package-manager hook mode: report warnings concisely to stderr and always exit 0
+        #[arg(long)]
+        hook: bool,
+    },
+
     /// Unload and remove zensmu-managed ryzen_smu DKMS module registration (requires root)
     #[command(visible_alias = "remove")]
     Uninstall {
         /// Also remove externally managed ryzen_smu DKMS trees under /usr/src/ryzen_smu-*
         #[arg(long)]
         force: bool,
+
+        /// Package-manager hook mode: never fail package removal transactions
+        #[arg(long)]
+        hook: bool,
     },
 }
 
