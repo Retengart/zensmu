@@ -30,9 +30,13 @@ pub struct MailboxResponse {
 }
 
 impl MailboxResponse {
-    /// Effective status: prefers verified hardware RSP status over driver status.
+    /// Firmware may reject an apparently successful legacy driver transaction.
     pub fn effective_status(&self) -> SmuStatus {
-        self.hw_status.unwrap_or(self.driver_status)
+        if self.driver_status.is_ok() {
+            self.hw_status.unwrap_or(self.driver_status)
+        } else {
+            self.driver_status
+        }
     }
 }
 
@@ -62,4 +66,29 @@ pub trait SmuTransport: Send + Sync {
 
     /// Perform a read-only 32-bit SMN register read (4-byte write to `smn` + 4-byte read).
     fn read_smn(&self, addr: u32) -> Result<u32>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_hardware_success_cannot_clear_a_driver_error() {
+        let response = MailboxResponse {
+            driver_status: SmuStatus::PciFailed,
+            hw_status: Some(SmuStatus::Ok),
+            args: [0; 6],
+        };
+        assert_eq!(response.effective_status(), SmuStatus::PciFailed);
+    }
+
+    #[test]
+    fn a_firmware_rejection_overrides_legacy_false_ok() {
+        let response = MailboxResponse {
+            driver_status: SmuStatus::Ok,
+            hw_status: Some(SmuStatus::UnknownCmd),
+            args: [0; 6],
+        };
+        assert_eq!(response.effective_status(), SmuStatus::UnknownCmd);
+    }
 }

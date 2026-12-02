@@ -20,6 +20,7 @@ pub const PROFILE_SCHEMA_VERSION: u32 = 1;
 
 /// Declarative Ryzen SMU tuning profile (serialized as TOML).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub schema: u32,
     pub target: ProfileTarget,
@@ -35,6 +36,7 @@ pub struct Profile {
 
 /// CPU identity target pinned in a profile to prevent cross-CPU misapplication.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ProfileTarget {
     pub codename: Codename,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,6 +45,7 @@ pub struct ProfileTarget {
 
 /// Curve Optimizer tuning section.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct CoProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all: Option<i32>,
@@ -54,6 +57,7 @@ pub struct CoProfile {
 
 /// Curve Shaper temperature-band margins for a single frequency tier.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ShaperTierProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low: Option<i8>,
@@ -65,6 +69,7 @@ pub struct ShaperTierProfile {
 
 /// Precision Boost Overdrive (PBO) limits and boost ceiling section.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PboProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ppt_w: Option<u32>,
@@ -82,6 +87,7 @@ pub struct PboProfile {
 
 /// APU-specific DPTC power, current, time-constant, and skin-temperature section.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ApuProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stapm_w: Option<u32>,

@@ -46,6 +46,17 @@ impl Profile {
             detail: NO_VERIFIED_CAPABILITY_PROFILE.into(),
         })?;
 
+        if let (Some(ppt), Some(fast)) = (
+            self.pbo.as_ref().and_then(|pbo| pbo.ppt_w),
+            self.apu.as_ref().and_then(|apu| apu.fast_w),
+        ) {
+            if codename.is_apu() && ppt != fast {
+                return Err(Error::InvalidInput(
+                    "pbo.ppt_w and apu.fast_w must agree on an APU".into(),
+                ));
+            }
+        }
+
         if let Some(co) = &self.curve_optimizer {
             let has_any_co = co.all.is_some() || !co.per_core.is_empty() || co.igpu.is_some();
             if has_any_co {

@@ -2,7 +2,7 @@ use super::bench::parse_core_selection;
 use super::info::render_manpage_bytes;
 use super::{
     profile::cmd_profile,
-    tuning::{cmd_apu, cmd_pbo},
+    tuning::{cmd_apu, cmd_pbo, cmd_shaper},
 };
 use crate::commands::{Cli, Command};
 use clap::Parser;
@@ -13,6 +13,38 @@ use zensmu_core::ops::pm_table::read_telemetry;
 use zensmu_core::transport::mock::MockTransport;
 use zensmu_core::transport::{DriverSysfsInfo, MailboxResponse, SmuTransport};
 use zensmu_core::types::{Mailbox, SmuArgs};
+
+#[test]
+fn shaper_preview_needs_live_margins_only_for_unspecified_bands() {
+    let mock = MockTransport::granite_ridge_9700x();
+    let getter = detect_hardware(&mock, false)
+        .unwrap()
+        .capabilities
+        .get_curve_shaper
+        .unwrap();
+    mock.set_reject_opcode(getter.opcode, SmuStatus::Failed);
+    for (temps, complete) in [("low=-4", false), ("all=-4,high=-2", true)] {
+        let cli = Cli::parse_from([
+            "zensmu",
+            "--no-cpuid-check",
+            "--dry-run",
+            "shaper",
+            "set",
+            "--freq",
+            "high",
+            "--temp",
+            temps,
+        ]);
+        let Command::Shaper { action } = &cli.command else {
+            panic!("expected shaper command")
+        };
+        let start = mock.history().len();
+        assert_eq!(cmd_shaper(&cli, &mock, action).is_ok(), complete);
+        if complete {
+            assert_eq!(mock.history().len(), start);
+        }
+    }
+}
 
 #[test]
 fn timed_confirmation_refuses_strix_co_without_a_rollback_baseline() {

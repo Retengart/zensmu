@@ -15,10 +15,7 @@ use zensmu_core::bench::sweep::{
 };
 use zensmu_core::bench::{run_core_cycler, BenchConfig, BenchProgress, BenchReport, BenchWorkload};
 use zensmu_core::hw::identity::HardwareContext;
-use zensmu_core::ops::co;
-use zensmu_core::safety::snapshot::SmuStateSnapshot;
 use zensmu_core::session;
-use zensmu_core::transport::sysfs::SysfsTransport;
 use zensmu_core::transport::SmuTransport;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,9 +45,11 @@ pub(super) enum TuiBenchMsg {
     CoreFinished(Result<BenchReport, String>),
     SweepProgress(SweepProgress),
     SweepFinished(Result<SweepReport, String>),
+    SweepRecoveryFailed(SweepReport, Arc<session::ConfirmationRollback>),
 }
 
 pub(super) struct TuiBenchState {
+    worker: Option<thread::JoinHandle<()>>,
     pub(super) mode: TuiTestMode,
     pub(super) running: bool,
     pub(super) workload: BenchWorkload,
@@ -69,6 +68,8 @@ pub(super) struct TuiBenchState {
     pub(super) sweep_progress: Option<SweepProgress>,
     pub(super) sweep_report: Option<SweepReport>,
     pub(super) error: Option<String>,
+    sweep_exit_error: Option<String>,
+    pending_rollback: Option<Arc<session::ConfirmationRollback>>,
     pub(super) stop_flag: Arc<AtomicBool>,
     pub(super) rx: Option<Receiver<TuiBenchMsg>>,
     #[cfg(test)]
@@ -89,10 +90,13 @@ impl Default for TuiBenchState {
             sweep_cooldown_secs: DEFAULT_SWEEP_COOLDOWN_SECS,
             keep_last_passed: false,
             core_progress: None,
+            worker: None,
             core_report: None,
             sweep_progress: None,
             sweep_report: None,
             error: None,
+            sweep_exit_error: None,
+            pending_rollback: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
             rx: None,
             #[cfg(test)]
@@ -102,6 +106,49 @@ impl Default for TuiBenchState {
 }
 
 impl TuiBenchState {
+    fn record_sweep_exit(&mut self, event: &TuiBenchMsg) {
+        match event {
+            TuiBenchMsg::SweepRecoveryFailed(report, rollback)
+                if self.pending_rollback.is_none() =>
+            {
+                self.pending_rollback = Some(rollback.clone());
+                self.sweep_exit_error = Some(
+                    report
+                        .restored_state
+                        .clone()
+                        .unwrap_or_else(|| "Sweep recovery failed".into()),
+                );
+            }
+            TuiBenchMsg::SweepFinished(Err(error)) if self.pending_rollback.is_none() => {
+                self.sweep_exit_error = Some(error.clone())
+            }
+            TuiBenchMsg::SweepFinished(Ok(_)) if self.pending_rollback.is_none() => {
+                self.sweep_exit_error = None
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn stop_and_join(&mut self) -> zensmu_core::Result<()> {
+        self.stop_flag.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            worker.join().map_err(|_| {
+                zensmu_core::Error::InvalidInput(
+                    "test worker panicked; could not confirm recovery".into(),
+                )
+            })?;
+        }
+        if let Some(rx) = self.rx.take() {
+            for event in rx.try_iter() {
+                self.record_sweep_exit(&event);
+            }
+        }
+        if let Some(error) = &self.sweep_exit_error {
+            return Err(zensmu_core::Error::InvalidInput(error.clone()));
+        }
+        Ok(())
+    }
+
     /// Return `(preset_name, co_steps)` for the currently selected sweep preset.
     pub(super) fn sweep_preset(&self, hw: &HardwareContext) -> (&'static str, Vec<i32>) {
         match self.sweep_preset_idx % 4 {
@@ -117,6 +164,12 @@ impl TuiBenchState {
             }
             _ => ("Deep (extreme)", vec![0, -15, -25, -30, -35, -40]),
         }
+    }
+}
+
+impl Drop for TuiBenchState {
+    fn drop(&mut self) {
+        let _ = self.stop_and_join();
     }
 }
 
@@ -277,12 +330,13 @@ impl App {
         let stop_bg = Arc::clone(&stop_flag);
         let (tx, rx) = mpsc::channel();
 
+        let worker_transport = self.worker_transport.clone();
         let spawned = thread::Builder::new()
             .name("zensmu-tui-bench".into())
             .spawn(move || {
-                let transport = SysfsTransport::default();
+                let transport = worker_transport.as_ref();
                 let tx_prog = tx.clone();
-                let res = run_core_cycler(&transport, &hw_clone, &cfg, &stop_bg, |p| {
+                let res = run_core_cycler(transport, &hw_clone, &cfg, &stop_bg, |p| {
                     let _ = tx_prog.send(TuiBenchMsg::CoreProgress(p.clone()));
                 })
                 .map_err(|e| e.to_string());
@@ -290,7 +344,8 @@ impl App {
             });
 
         match spawned {
-            Ok(_) => {
+            Ok(worker) => {
+                self.bench.worker = Some(worker);
                 self.bench.running = true;
                 self.bench.core_progress = None;
                 self.bench.core_report = None;
@@ -347,10 +402,15 @@ impl App {
                 } else {
                     "restore pre-sweep snapshot"
                 };
+                let retry = if self.bench.pending_rollback.is_some() {
+                    "Retry previous sweep recovery before starting · "
+                } else {
+                    ""
+                };
                 self.confirm_modal = Some(ConfirmModal::ops_modal(
                     format!(" Dry-Run Preview — Undervolt Sweep ({preset_name}) "),
                     format!(
-                        "Steps [{step_list}] · {} {}s/step · cooldown {}s · fail-fast · {post}",
+                        "{retry}Steps [{step_list}] · {} {}s/step · cooldown {}s · fail-fast · {post}",
                         self.bench.workload,
                         self.bench.sweep_duration_secs,
                         self.bench.sweep_cooldown_secs
@@ -381,68 +441,68 @@ impl App {
         if self.bench.running {
             return;
         }
-        let pre_snap: Option<SmuStateSnapshot> = session::capture_snapshot(transport, hw).ok();
-        if let Some(ref snap) = pre_snap {
-            let _ = self.snapshot_store.ensure_boot_baseline(snap);
-            let _ = self.snapshot_store.save_last_state(snap);
-        }
+        let preparation = (|| {
+            let planned = sweep::validate_sweep_config(transport, &config, hw)?;
+            if let Some(previous) = &self.bench.pending_rollback {
+                previous.restore(transport, hw)?;
+                self.bench.pending_rollback = None;
+                self.bench.sweep_exit_error = None;
+            }
+            let snapshot = session::capture_snapshot(transport, hw)?;
+            let rollback = session::ConfirmationRollback::plan(hw, &snapshot, &planned)?;
+            let _ = self.snapshot_store.ensure_boot_baseline(&snapshot);
+            let _ = self.snapshot_store.save_last_state(&snapshot);
+            Ok::<_, zensmu_core::Error>(rollback)
+        })();
+        let rollback = match preparation {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.set_flash_kind(
+                    format!("Sweep cannot be restored: {error}"),
+                    FlashKind::Error,
+                );
+                return;
+            }
+        };
 
         let hw_clone = hw.clone();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop_flag);
         let (tx, rx) = mpsc::channel();
 
+        let worker_transport = self.worker_transport.clone();
         let spawned = thread::Builder::new()
             .name("zensmu-tui-sweep".into())
             .spawn(move || {
-                let bg_transport = SysfsTransport::default();
+                let bg_transport = worker_transport.as_ref();
                 let tx_prog = tx.clone();
-                let res =
-                    sweep::run_undervolt_sweep(&bg_transport, &hw_clone, &config, &stop_bg, |p| {
+                let result =
+                    sweep::run_undervolt_sweep(bg_transport, &hw_clone, &config, &stop_bg, |p| {
                         let _ = tx_prog.send(TuiBenchMsg::SweepProgress(p.clone()));
-                    })
-                    .map(|mut report| {
-                        let restored_note = if keep_last_passed {
-                            if let Some(best_co) = report.last_passed_co {
-                                match co::set_co_all(
-                                    &bg_transport,
-                                    &hw_clone,
-                                    best_co,
-                                    config.allow_extreme,
-                                    false,
-                                ) {
-                                    Ok(_) => format!(
-                                        "kept deepest passing CO {best_co:+} (--keep-last-passed)"
-                                    ),
-                                    Err(err) => {
-                                        let fb = restore_tui_pre_sweep(
-                                            &bg_transport,
-                                            &hw_clone,
-                                            pre_snap.as_ref(),
-                                        );
-                                        format!("failed to apply CO {best_co:+} ({err}); {fb}")
-                                    }
-                                }
-                            } else {
-                                let fb = restore_tui_pre_sweep(
-                                    &bg_transport,
-                                    &hw_clone,
-                                    pre_snap.as_ref(),
-                                );
-                                format!("no passing step to keep; {fb}")
-                            }
+                    });
+                let event = match result {
+                    Ok(mut report) => {
+                        if sweep::finish_sweep(
+                            bg_transport,
+                            &hw_clone,
+                            &mut report,
+                            keep_last_passed,
+                            config.allow_extreme,
+                            &rollback,
+                        ) {
+                            TuiBenchMsg::SweepFinished(Ok(report))
                         } else {
-                            restore_tui_pre_sweep(&bg_transport, &hw_clone, pre_snap.as_ref())
-                        };
-                        report.restored_state = Some(restored_note);
-                        report
-                    })
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(TuiBenchMsg::SweepFinished(res));
+                            TuiBenchMsg::SweepRecoveryFailed(report, Arc::new(rollback))
+                        }
+                    }
+                    Err(error) => TuiBenchMsg::SweepFinished(Err(error.to_string())),
+                };
+                let _ = tx.send(event);
             });
 
         match spawned {
-            Ok(_) => {
+            Ok(worker) => {
+                self.bench.worker = Some(worker);
                 self.bench.running = true;
                 self.bench.sweep_progress = None;
                 self.bench.sweep_report = None;
@@ -512,6 +572,7 @@ impl App {
 
         let mut refresh_after_sweep = false;
         for msg in drained {
+            self.bench.record_sweep_exit(&msg);
             match msg {
                 TuiBenchMsg::CoreProgress(p) => {
                     self.bench.core_progress = Some(p);
@@ -597,6 +658,19 @@ impl App {
                     self.bench.sweep_report = Some(report);
                     self.set_flash_kind(msg, kind);
                 }
+                TuiBenchMsg::SweepRecoveryFailed(report, _) => {
+                    let error = report
+                        .restored_state
+                        .clone()
+                        .unwrap_or_else(|| "Sweep recovery failed".into());
+                    self.bench.running = false;
+                    self.bench.sweep_progress = None;
+                    self.bench.rx = None;
+                    self.bench.error = Some(error.clone());
+                    self.bench.sweep_report = Some(report);
+                    refresh_after_sweep = true;
+                    self.set_flash_kind(error, FlashKind::Error);
+                }
                 TuiBenchMsg::SweepFinished(Err(err)) => {
                     self.bench.running = false;
                     self.bench.sweep_progress = None;
@@ -622,19 +696,5 @@ impl App {
             self.refresh_mailbox(transport, hw);
             self.poll_telemetry(transport, hw);
         }
-    }
-}
-
-fn restore_tui_pre_sweep(
-    transport: &dyn SmuTransport,
-    hw: &HardwareContext,
-    pre_snap: Option<&SmuStateSnapshot>,
-) -> String {
-    match pre_snap {
-        Some(snap) => match session::apply_snapshot(transport, hw, snap, true, false) {
-            Ok(ops) => format!("restored pre-sweep SMU snapshot ({} op(s))", ops.len()),
-            Err(err) => format!("WARNING: failed to restore pre-sweep snapshot: {err}"),
-        },
-        None => "no pre-sweep snapshot captured".into(),
     }
 }

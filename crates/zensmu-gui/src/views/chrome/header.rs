@@ -181,23 +181,26 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                     );
                 }
 
-                let boot_on = app.persist_status.service_enabled
-                    && app.persist_status.active_profile_exists;
+                let boot_on = app.persist_status.service_enabled;
                 let (boot_text, boot_fg, boot_bg, boot_stroke, boot_hover) = if boot_on {
                     (
-                        "Boot: ON",
+                        "Boot: enabled",
                         ACCENT_EMERALD,
                         tinted_bg(ACCENT_EMERALD, PILL_ALPHA_EMERALD),
                         ACCENT_EMERALD.linear_multiply(0.55),
-                        "Boot persistence is active (zensmu-apply.service enabled with active profile). Click to manage in Profiles & Safety.",
+                        if app.persist_status.active_profile_exists {
+                            "Boot service enabled. Click to inspect the active profile in Profiles & Safety."
+                        } else {
+                            "Boot service enabled, but there is no active profile to apply. Click to manage in Profiles & Safety."
+                        },
                     )
                 } else {
                     (
-                        "Boot: OFF",
+                        "Boot: disabled",
                         TEXT_MUTED,
                         BG_ELEVATED,
                         BORDER_CONTROL,
-                        "Boot persistence is inactive. Click to configure in Profiles & Safety.",
+                        "Boot service disabled. Click to configure in Profiles & Safety.",
                     )
                 };
                 if ui

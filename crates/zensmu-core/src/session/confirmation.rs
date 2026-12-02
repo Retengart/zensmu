@@ -155,16 +155,7 @@ fn copy_recovery_target(
 
     match target {
         Some(Limit("pbo.ppt_w" | "apu.fast_w")) => {
-            if let Some(value) = baseline.pbo.as_ref().and_then(|section| section.ppt_w) {
-                if snapshot.codename.is_apu() && value < crate::safety::bounds::PPT_MIN_W {
-                    recovery.apu.get_or_insert_default().fast_w = Some(value);
-                } else {
-                    recovery.pbo.get_or_insert_default().ppt_w = Some(value);
-                }
-                true
-            } else {
-                false
-            }
+            copy_limit!(pbo.ppt_w) || copy_limit!(apu.fast_w)
         }
         Some(Limit("pbo.tdc_a")) => copy_limit!(pbo.tdc_a),
         Some(Limit("pbo.edc_a")) => copy_limit!(pbo.edc_a),

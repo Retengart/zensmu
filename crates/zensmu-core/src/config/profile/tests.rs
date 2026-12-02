@@ -456,3 +456,32 @@ fn diff_against_detects_fractional_pbo_scalar_drift_without_integer_rounding() {
     snap.pbo_scalar = Some(2.02);
     assert!(profile.diff_against(&snap).is_empty());
 }
+
+#[test]
+fn rejects_mistyped_thermal_limit() {
+    let source = "schema=1\n[target]\ncodename='phoenix'\n[pbo]\ntctl_limit_c=80\n";
+    assert!(Profile::from_toml_str(source)
+        .unwrap_err()
+        .to_string()
+        .contains("tctl_limit_c"));
+}
+
+#[test]
+fn apu_power_aliases_must_agree() {
+    let mut profile = Profile::from_toml_str(
+        "schema=1\n[target]\ncodename='phoenix'\n[pbo]\nppt_w=40\n[apu]\nfast_w=50\n",
+    )
+    .unwrap();
+    assert!(profile.validate_for(Codename::Phoenix, 8, true).is_err());
+    profile.pbo.as_mut().unwrap().ppt_w = Some(50);
+    profile.validate_for(Codename::Phoenix, 8, true).unwrap();
+}
+
+#[test]
+fn low_apu_ppt_roundtrips_in_its_writable_range() {
+    let mut snap = SmuStateSnapshot::new(Codename::Phoenix, 8);
+    snap.ppt_w = Some(7);
+    let profile = Profile::from_snapshot(&snap);
+    profile.validate_for(snap.codename, 8, false).unwrap();
+    assert_eq!(profile.apu.unwrap().fast_w, Some(7));
+}

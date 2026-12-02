@@ -96,7 +96,8 @@ impl Profile {
             push_diff_u32(&mut diffs, "pbo.tctl_c", current.tctl_c, pbo.tctl_c, "°C");
             let cur_scalar = current.pbo_scalar.filter(|s| s.is_finite() && *s >= 0.0);
             if let Some(desired) = pbo.scalar {
-                let matches = cur_scalar.is_some_and(|c| (c - desired as f32).abs() <= 0.05);
+                let matches =
+                    cur_scalar.is_some_and(|c| crate::ops::pbo::scalar_matches(c, desired));
                 if !matches {
                     diffs.push(ProfileDiffEntry {
                         field: "pbo.scalar".into(),

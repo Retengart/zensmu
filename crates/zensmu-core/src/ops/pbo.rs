@@ -38,6 +38,10 @@ pub const SCALAR_MIN: u32 = bounds::PBO_SCALAR_MIN;
 pub const SCALAR_MAX: u32 = bounds::PBO_SCALAR_MAX;
 pub const SCALAR_SOFT_MAX: u32 = bounds::PBO_SCALAR_SOFT_MAX;
 
+pub(crate) fn scalar_matches(actual: f32, desired: u32) -> bool {
+    (actual - desired as f32).abs() <= 0.05
+}
+
 pub const FMAX_MIN_MHZ: u32 = bounds::FMAX_MIN_MHZ;
 pub const FMAX_MAX_MHZ: u32 = bounds::FMAX_MAX_MHZ;
 pub const FMAX_SOFT_DELTA_MHZ: u32 = bounds::FMAX_SOFT_DELTA_MHZ;
@@ -370,7 +374,7 @@ pub fn set_pbo(
     if let (Some(expected), Some(get_op)) = (req.scalar, caps.get_pbo_scalar) {
         let out = send_verified(transport, hw, get_op, [0; 6])?;
         let actual = f32::from_bits(out[0]);
-        if !actual.is_finite() || (actual - expected as f32).abs() > 0.05 {
+        if !scalar_matches(actual, expected) {
             return Err(Error::VerificationFailed {
                 field: "pbo.scalar".into(),
                 expected: format!("{expected}x"),

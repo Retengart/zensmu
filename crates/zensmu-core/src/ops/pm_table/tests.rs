@@ -759,3 +759,12 @@ fn dump_raw_pm_table_writes_file() {
     assert_eq!(n, 0x724);
     assert_eq!(std::fs::read(&out).unwrap().len(), 0x724);
 }
+
+#[test]
+fn idle_vermeer_floors_edc_at_tdc() {
+    let mut raw = vec![0; 0x8f0];
+    write_f32(&mut raw, 0x00c, 12.0);
+    write_f32(&mut raw, 0x024, 125.0);
+    let snapshot = decode_pm_table(Codename::Vermeer, 0x0038_0805, &raw).unwrap();
+    assert_eq!(snapshot.edc_value_a, Some(12.0));
+}

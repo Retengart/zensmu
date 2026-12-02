@@ -11,7 +11,9 @@ use crate::hw::identity::HardwareContext;
 use crate::ops::{co, pm_table};
 use crate::transport::SmuTransport;
 use std::hint::black_box;
-use std::io::Read;
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -199,6 +201,7 @@ where
     let ready_count = Arc::new(AtomicU64::new(0));
     let compute_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
+    let mut worker_error = None;
     let mut handles = Vec::with_capacity(total_workers);
     for (idx, logical_cpu) in worker_cpus.into_iter().enumerate() {
         let w_step_stop = Arc::clone(&step_stop);
@@ -244,10 +247,13 @@ where
                 }
             });
 
-        if let Ok(h) = spawned {
-            handles.push(h);
-        } else {
-            ready_count.fetch_add(1, Ordering::Release);
+        match spawned {
+            Ok(worker) => handles.push(worker),
+            Err(error) => {
+                worker_error = Some(format!("could not start sweep worker {idx}: {error}"));
+                step_stop.store(true, Ordering::Release);
+                break;
+            }
         }
     }
 
@@ -328,10 +334,16 @@ where
 
     step_stop.store(true, Ordering::Release);
     for h in handles {
-        let _ = h.join();
+        if h.join().is_err() {
+            worker_error.get_or_insert_with(|| "sweep worker panicked".into());
+        }
     }
 
-    let err_msg = compute_error.lock().ok().and_then(|g| g.clone());
+    let iterations = iterations.load(Ordering::Acquire);
+    let mut err_msg = worker_error.or_else(|| compute_error.lock().ok().and_then(|g| g.clone()));
+    if iterations == 0 && !cancelled && !stop_flag.load(Ordering::Acquire) {
+        err_msg.get_or_insert_with(|| "sweep ran zero workload iterations".into());
+    }
     let status = if err_msg.is_some() {
         SweepStepStatus::FailedCompute
     } else if cancelled || stop_flag.load(Ordering::Relaxed) {
@@ -344,32 +356,215 @@ where
         status,
         exit_code: None,
         duration_secs: start.elapsed().as_secs_f64(),
-        iterations: Some(iterations.load(Ordering::Relaxed)),
+        iterations: Some(iterations),
         telemetry,
         error: err_msg,
     }
 }
 
-fn spawn_pipe_drain<R: Read + Send + 'static>(mut reader: R) -> thread::JoinHandle<String> {
-    thread::spawn(move || {
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 1024];
-        while let Ok(n) = reader.read(&mut chunk) {
-            if n == 0 {
-                break;
+/// A workload runs in its own process group. Its writes to a controlling
+/// terminal with TOSTOP enabled would suspend it until the sweep is cancelled.
+pub(super) fn check_inherited_terminal(fd: std::os::fd::RawFd) -> Result<()> {
+    // SAFETY: tcgetpgrp checks whether this descriptor is a controlling terminal.
+    if unsafe { libc::tcgetpgrp(fd) } < 0 {
+        return Ok(());
+    }
+    let mut modes = std::mem::MaybeUninit::uninit();
+    // SAFETY: tcgetattr initializes modes on success.
+    if unsafe { libc::tcgetattr(fd, modes.as_mut_ptr()) } != 0 {
+        return Err(crate::Error::Io {
+            path: "inherited workload terminal".into(),
+            source: io::Error::last_os_error(),
+        });
+    }
+    if unsafe { modes.assume_init() }.c_lflag & libc::TOSTOP != 0 {
+        return Err(crate::Error::InvalidInput(
+            "the terminal uses TOSTOP; omit --show-cmd-output to run the sweep with captured output".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn spawn_pipe_drain<R: Read + AsRawFd + Send + 'static>(
+    mut reader: R,
+    done: Arc<AtomicBool>,
+) -> io::Result<thread::JoinHandle<String>> {
+    thread::Builder::new()
+        .name("sweep-output".into())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let mut fd = libc::pollfd {
+                fd: reader.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let mut finishing_bytes = 0;
+            loop {
+                let finishing = done.load(Ordering::Acquire);
+                // Bound the final drain even if a daemonized process inherited the pipe.
+                if finishing && finishing_bytes >= 1024 * 1024 {
+                    break;
+                }
+                // SAFETY: fd is a valid pollfd for the reader owned by this thread.
+                let ready = unsafe { libc::poll(&mut fd, 1, if finishing { 0 } else { 50 }) };
+                if ready == 0 && !finishing {
+                    continue;
+                }
+                if ready < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if ready <= 0 {
+                    break;
+                }
+                let Ok(n) = reader.read(&mut chunk) else {
+                    break;
+                };
+                if finishing {
+                    finishing_bytes += n;
+                }
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > MAX_CAPTURED_OUTPUT_BYTES * 2 {
+                    let keep_from = buf.len() - MAX_CAPTURED_OUTPUT_BYTES;
+                    buf.drain(..keep_from);
+                }
             }
-            buf.extend_from_slice(&chunk[..n]);
-            if buf.len() > MAX_CAPTURED_OUTPUT_BYTES * 2 {
+            if buf.len() > MAX_CAPTURED_OUTPUT_BYTES {
                 let keep_from = buf.len() - MAX_CAPTURED_OUTPUT_BYTES;
                 buf.drain(..keep_from);
             }
+            String::from_utf8_lossy(&buf).trim().to_string()
+        })
+}
+
+enum CommandState {
+    Running,
+    Exited { success: bool },
+    Stopped(i32),
+}
+
+// Keep the leader waitable until cleanup, so its process-group ID cannot be reused.
+fn command_state(pid: u32) -> io::Result<CommandState> {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    // SAFETY: waitid initializes info for our child; WNOWAIT keeps it unreaped.
+    if unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid,
+            info.as_mut_ptr(),
+            libc::WEXITED | libc::WSTOPPED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    if unsafe { info.si_pid() } == 0 {
+        Ok(CommandState::Running)
+    } else if matches!(info.si_code, libc::CLD_STOPPED | libc::CLD_TRAPPED) {
+        Ok(CommandState::Stopped(unsafe { info.si_status() }))
+    } else {
+        Ok(CommandState::Exited {
+            success: info.si_code == libc::CLD_EXITED && unsafe { info.si_status() } == 0,
+        })
+    }
+}
+
+fn group_member_exited(stat_path: &std::path::Path, group: &str) -> io::Result<Option<bool>> {
+    let stat = std::fs::read(stat_path)?;
+    // comm can contain spaces, ')' and non-UTF-8 bytes. Get the group and
+    // state from one record in case a PID was reused during the scan.
+    let malformed = || io::Error::new(io::ErrorKind::InvalidData, "invalid process stat");
+    let end = stat
+        .iter()
+        .rposition(|&b| b == b')')
+        .ok_or_else(malformed)?;
+    let mut fields = stat[end + 1..]
+        .split(|b| b.is_ascii_whitespace())
+        .filter(|f| !f.is_empty());
+    let state = fields
+        .next()
+        .and_then(|f| f.first())
+        .copied()
+        .ok_or_else(malformed)?;
+    let pgrp = fields.nth(1).ok_or_else(malformed)?;
+    if pgrp != group.as_bytes() {
+        return Ok(None);
+    }
+    // /proc reports the initial thread's state. It may have exited via
+    // pthread_exit while other threads in this process still run.
+    // num_threads is field 20, fifteen fields after pgrp.
+    let threads = fields.nth(14).ok_or_else(malformed)?;
+    Ok(Some(matches!(state, b'Z' | b'X') && threads == b"1"))
+}
+
+/// Check procfs describes our PID namespace before trusting an empty group scan.
+pub(super) fn verify_exited_leader(procfs: &std::path::Path, leader: u32) -> io::Result<()> {
+    let group = leader.to_string();
+    if std::fs::read_link(procfs.join("self"))?
+        != std::path::Path::new(&std::process::id().to_string())
+        || group_member_exited(&procfs.join(&group).join("stat"), &group)? != Some(true)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "procfs does not show the exited workload leader in its process group",
+        ));
+    }
+    Ok(())
+}
+
+/// A zombie leader still makes killpg(pgid, 0) succeed. Inspect the other
+/// members while its PID is reserved, counting stopped workloads as live.
+fn group_has_live_member(leader: u32) -> io::Result<bool> {
+    let group = leader.to_string();
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<libc::pid_t>().ok())
+        else {
+            continue;
+        };
+        // Querying group membership needs no ownership and sends no signal.
+        let actual_group = unsafe { libc::getpgid(pid) };
+        if actual_group >= 0 && actual_group != leader as libc::pid_t {
+            continue;
         }
-        if buf.len() > MAX_CAPTURED_OUTPUT_BYTES {
-            let keep_from = buf.len() - MAX_CAPTURED_OUTPUT_BYTES;
-            buf.drain(..keep_from);
+        if actual_group < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            continue;
         }
-        String::from_utf8_lossy(&buf).trim().to_string()
-    })
+        let exited = match group_member_exited(&entry.path().join("stat"), &group) {
+            Ok(state) => state,
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ESRCH) =>
+            {
+                continue
+            }
+            Err(error) => return Err(error),
+        };
+        if exited == Some(false) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+// After reaping the leader only observe; sending a signal could hit a reused PGID.
+fn group_still_live_after_wait(leader: u32) -> io::Result<bool> {
+    if unsafe { libc::killpg(leader as libc::pid_t, 0) } == 0 {
+        return group_has_live_member(leader);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        Ok(false)
+    } else {
+        Err(error)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -403,7 +598,8 @@ where
         SweepWorkload::BuiltIn { .. } => unreachable!("handled by run_builtin_all_core"),
     };
 
-    cmd.env("ZENSMU_SWEEP_CO", co_margin.to_string())
+    cmd.process_group(0)
+        .env("ZENSMU_SWEEP_CO", co_margin.to_string())
         .env("ZENSMU_SWEEP_STEP", step_index.to_string())
         .stdin(Stdio::null());
 
@@ -428,8 +624,22 @@ where
         }
     };
 
-    let stdout_drain = child.stdout.take().map(spawn_pipe_drain);
-    let stderr_drain = child.stderr.take().map(spawn_pipe_drain);
+    let drain_done = Arc::new(AtomicBool::new(false));
+    let stdout_drain = child
+        .stdout
+        .take()
+        .map(|r| spawn_pipe_drain(r, drain_done.clone()))
+        .transpose();
+    let stderr_drain = child
+        .stderr
+        .take()
+        .map(|r| spawn_pipe_drain(r, drain_done.clone()))
+        .transpose();
+    let mut command_error = stdout_drain
+        .as_ref()
+        .err()
+        .or_else(|| stderr_drain.as_ref().err())
+        .map(|error| format!("could not start command output reader: {error}"));
 
     let poll_slice = Duration::from_millis(POLL_SLICE_MS);
     let warmup = Duration::from_millis(AVERAGE_WARMUP_MS);
@@ -437,33 +647,35 @@ where
     let mut last_sample = Instant::now() - sample_interval;
     let mut sampled_once = false;
     let mut cancelled = false;
-    let exit_status;
-
-    loop {
+    let mut terminate_group = true;
+    while command_error.is_none() {
         if stop_flag.load(Ordering::Relaxed) {
             cancelled = true;
-            let _ = child.kill();
-            exit_status = child.wait().ok();
             break;
         }
-
-        match child.try_wait() {
-            Ok(Some(st)) => {
-                exit_status = Some(st);
+        match command_state(child.id()) {
+            Ok(CommandState::Exited { success: true }) => {
+                match verify_exited_leader(std::path::Path::new("/proc"), child.id()).and_then(|()| group_has_live_member(child.id())) {
+                    Ok(false) => terminate_group = false,
+                    Ok(true) => command_error = Some("launcher exited with unfinished workload processes; it must wait for them and return their status".into()),
+                    Err(error) => command_error = Some(format!("could not verify workload completion: {error}")),
+                }
                 break;
             }
-            Ok(None) => {}
-            Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return WorkloadRunResult {
-                    status: SweepStepStatus::FailedCommand,
-                    exit_code: None,
-                    duration_secs: start.elapsed().as_secs_f64(),
-                    iterations: None,
-                    telemetry,
-                    error: Some(format!("failed waiting for command: {err}")),
-                };
+            Ok(CommandState::Exited { success: false }) => break,
+            Ok(CommandState::Stopped(signal)) => {
+                command_error = Some(format!("workload stopped on signal {signal}"));
+                break;
+            }
+            Ok(CommandState::Running) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                // With no waitable child this numeric PGID is no longer ours to signal.
+                if error.raw_os_error() == Some(libc::ECHILD) {
+                    terminate_group = false;
+                }
+                command_error = Some(format!("failed waiting for command: {error}"));
+                break;
             }
         }
 
@@ -487,8 +699,6 @@ where
                 });
                 let (live_ce, live_ue) = read_live_mce_sysfs_counts();
                 if live_ce > mce_baseline.0 || live_ue > mce_baseline.1 {
-                    let _ = child.kill();
-                    exit_status = child.wait().ok();
                     break;
                 }
             }
@@ -496,6 +706,32 @@ where
 
         thread::sleep(poll_slice);
     }
+
+    // Kill unfinished groups before reaping their leader. A successful step
+    // must not depend on killing a benchmark it was supposed to finish.
+    let pid = child.id() as libc::pid_t;
+    // SAFETY: process_group(0) made this child the leader of its own group.
+    if terminate_group && unsafe { libc::killpg(pid, libc::SIGKILL) } < 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            command_error = Some(format!("could not stop workload process group: {error}"));
+            let _ = child.kill();
+        }
+    }
+    let exit_status = child
+        .wait()
+        .map_err(|error| {
+            command_error = Some(format!("failed reaping command: {error}"));
+        })
+        .ok();
+    if !terminate_group && command_error.is_none() && !cancelled {
+        match group_still_live_after_wait(child.id()) {
+            Ok(false) => {}
+            Ok(true) => command_error = Some("workload group is still active after its launcher exited; could not verify completion".into()),
+            Err(error) => command_error = Some(format!("could not verify final workload group state: {error}")),
+        }
+    }
+    drain_done.store(true, Ordering::Release);
 
     // If the command finished faster than the warmup window, capture a fallback sample.
     if !sampled_once && !cancelled {
@@ -513,10 +749,28 @@ where
         });
     }
 
-    let stderr_tail = stderr_drain.and_then(|h| h.join().ok()).unwrap_or_default();
-    let stdout_tail = stdout_drain.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr_tail = stderr_drain
+        .ok()
+        .flatten()
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stdout_tail = stdout_drain
+        .ok()
+        .flatten()
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
 
     let duration_secs = start.elapsed().as_secs_f64();
+    if let Some(error) = command_error {
+        return WorkloadRunResult {
+            status: SweepStepStatus::FailedCommand,
+            exit_code: exit_status.and_then(|s| s.code()),
+            duration_secs,
+            iterations: None,
+            telemetry,
+            error: Some(error),
+        };
+    }
     if cancelled {
         return WorkloadRunResult {
             status: SweepStepStatus::Cancelled,

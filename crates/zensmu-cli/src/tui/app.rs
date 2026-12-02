@@ -52,6 +52,7 @@ pub(super) struct App {
     #[cfg(test)]
     pub(super) disclaimer_ack_path_override: Option<PathBuf>,
     pub(super) snapshot_store: SnapshotStore,
+    pub(super) worker_transport: std::sync::Arc<dyn SmuTransport>,
     pub(super) persist_paths: PersistPaths,
     pub(super) persist_status: PersistStatus,
     // Live telemetry recording (unprivileged)
@@ -82,10 +83,24 @@ pub(super) fn default_persist_status(paths: &PersistPaths) -> PersistStatus {
 }
 
 impl App {
+    #[cfg(test)]
     pub(super) fn new(interval_ms: u64) -> Self {
+        Self::with_runtime(
+            interval_ms,
+            std::sync::Arc::new(zensmu_core::transport::mock::MockTransport::granite_ridge_9700x()),
+            SnapshotStore::default(),
+            PersistPaths::default(),
+        )
+    }
+
+    pub(super) fn with_runtime(
+        interval_ms: u64,
+        worker_transport: std::sync::Arc<dyn SmuTransport>,
+        snapshot_store: SnapshotStore,
+        persist_paths: PersistPaths,
+    ) -> Self {
         let clamped = clamp_interval_ms(interval_ms);
         let is_root = crate::doctor::is_effective_root();
-        let persist_paths = PersistPaths::default();
         let persist_status = default_persist_status(&persist_paths);
         Self {
             active_tab: ViewTab::Overview,
@@ -118,7 +133,8 @@ impl App {
             disclaimer_modal: None,
             #[cfg(test)]
             disclaimer_ack_path_override: None,
-            snapshot_store: SnapshotStore::default(),
+            worker_transport,
+            snapshot_store,
             persist_paths,
             persist_status,
             recorder: None,

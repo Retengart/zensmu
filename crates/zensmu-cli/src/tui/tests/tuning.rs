@@ -635,3 +635,227 @@ fn tune_first_write_shows_disclaimer_and_persists_ack() {
     app.handle_key(press('y'), &transport, &hw);
     assert!(app.disclaimer_modal.is_none());
 }
+
+#[test]
+fn closing_sweep_joins_workload_and_restores_the_configured_transport() {
+    check_closing_sweep(false, false);
+}
+
+#[test]
+fn closing_sweep_reports_failed_recovery_even_when_cancelled() {
+    check_closing_sweep(true, false);
+}
+
+#[test]
+fn terminal_io_failure_reports_and_waits_for_failed_sweep_recovery() {
+    check_closing_sweep(true, true);
+}
+
+fn check_closing_sweep(reject_recovery: bool, terminal_failure: bool) {
+    use std::{
+        sync::Arc,
+        thread,
+        time::{Duration, Instant},
+    };
+    use zensmu_core::{
+        bench::sweep::{SweepConfig, SweepWorkload},
+        safety::persist::PersistPaths,
+    };
+    let (mock, hw) = mock_9700x();
+    let mock = Arc::new(mock);
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("chosen-state");
+    let guard_path = temp.path().join("chosen-guard");
+    let paths = PersistPaths {
+        guard_path: guard_path.clone(),
+        ..Default::default()
+    };
+    let mut app = App::with_runtime(100, mock.clone(), SnapshotStore::new(state.clone()), paths);
+    assert_eq!(app.persist_paths.guard_path, guard_path);
+    let marker = temp.path().join("workload-started");
+    let command = SweepWorkload::Command {
+        program: "sh".into(),
+        args: vec![
+            "-c".into(),
+            r#"sleep 15 & printf '%s\n' "$!" > "$1.tmp"; mv "$1.tmp" "$1"; wait"#.into(),
+            "sweep".into(),
+            marker.display().to_string(),
+        ],
+    };
+    let cfg = SweepConfig {
+        steps: vec![-5],
+        workload: command,
+        sample_interval_ms: 100,
+        cooldown_secs: 0,
+        allow_extreme: false,
+        inherit_cmd_output: false,
+    };
+    app.start_undervolt_sweep(mock.as_ref(), &hw, cfg, false);
+    assert!(app.bench.running, "{:?}", app.status_flash);
+    let start = Instant::now();
+    while !marker.is_file() && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(marker.is_file());
+    assert_eq!(co::get_co(mock.as_ref(), &hw).unwrap().cores[0].margin, -5);
+    let pid: u32 = std::fs::read_to_string(&marker)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let descendant_running = || match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // A killed descendant can remain a zombie until the system reaper collects it.
+        Ok(stat) => !matches!(stat.rsplit_once(") ").unwrap().1.as_bytes()[0], b'Z' | b'X'),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            false
+        }
+        Err(error) => panic!("could not read workload state: {error}"),
+    };
+    assert!(descendant_running());
+    if reject_recovery {
+        let setter = hw.capabilities.set_co_per_core.unwrap();
+        mock.set_reject_opcode(setter.primary.opcode, SmuStatus::Failed);
+        if let Some(fallback) = setter.fallback {
+            mock.set_reject_opcode(fallback.opcode, SmuStatus::Failed);
+        }
+    }
+
+    let start = Instant::now();
+    let terminal_result = if terminal_failure {
+        Err(std::io::Error::other("terminal disconnected"))
+    } else {
+        Ok(())
+    };
+    let result = super::super::finish_tui(&mut app, terminal_result);
+    if reject_recovery {
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("failed to restore"), "{message}");
+        assert_eq!(message.contains("terminal disconnected"), terminal_failure);
+    } else {
+        result.unwrap();
+    }
+    while descendant_running() && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!descendant_running());
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(state.join("last-state.json").is_file());
+    assert_eq!(
+        co::get_co(mock.as_ref(), &hw).unwrap().cores[0].margin,
+        if reject_recovery { -5 } else { 0 }
+    );
+}
+
+#[test]
+fn sweep_refuses_to_mutate_if_cpu_curve_cannot_be_restored() {
+    use zensmu_core::bench::sweep::{SweepConfig, SweepWorkload};
+    let mock = std::sync::Arc::new(MockTransport::phoenix_apu());
+    let mut hw = detect_hardware(mock.as_ref(), false).unwrap();
+    hw.codename = Codename::StrixPoint;
+    hw.topology = CpuTopology::synthetic(1, 8, 2);
+    hw.capabilities = capabilities_for(hw.codename).unwrap();
+    let cfg = SweepConfig {
+        steps: vec![-5],
+        workload: SweepWorkload::Command {
+            program: "true".into(),
+            args: vec![],
+        },
+        sample_interval_ms: 100,
+        cooldown_secs: 0,
+        allow_extreme: false,
+        inherit_cmd_output: false,
+    };
+    zensmu_core::bench::sweep::validate_sweep_config(mock.as_ref(), &cfg, &hw).unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    let mut app = App::with_runtime(
+        100,
+        mock.clone(),
+        SnapshotStore::new(fixture.path().into()),
+        Default::default(),
+    );
+    app.start_undervolt_sweep(mock.as_ref(), &hw, cfg, false);
+    assert!(!app.bench.running);
+    let op = hw.capabilities.set_co_all_cores.unwrap().primary;
+    assert!(!mock
+        .history()
+        .iter()
+        .any(|entry| entry.mailbox == op.mailbox && entry.opcode == op.opcode));
+    assert!(app
+        .status_flash
+        .unwrap()
+        .0
+        .contains("no restorable original value"));
+}
+
+#[test]
+fn retry_keeps_the_original_sweep_baseline_until_verified() {
+    use std::{
+        sync::Arc,
+        thread,
+        time::{Duration, Instant},
+    };
+    use zensmu_core::bench::sweep::{SweepConfig, SweepWorkload};
+
+    let (mock, hw) = mock_9700x();
+    let mock = Arc::new(mock);
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::with_runtime(
+        100,
+        mock.clone(),
+        SnapshotStore::new(temp.path().into()),
+        Default::default(),
+    );
+    let mut config = SweepConfig {
+        steps: vec![-5],
+        workload: SweepWorkload::Command {
+            program: "true".into(),
+            args: vec![],
+        },
+        sample_interval_ms: 100,
+        cooldown_secs: 0,
+        allow_extreme: false,
+        inherit_cmd_output: false,
+    };
+    let setter = hw.capabilities.set_co_per_core.unwrap();
+    mock.set_reject_opcode(setter.primary.opcode, SmuStatus::Failed);
+    if let Some(alternate) = setter.fallback {
+        mock.set_reject_opcode(alternate.opcode, SmuStatus::Failed);
+    }
+    let complete = |app: &mut App| {
+        let start = Instant::now();
+        while app.bench.running && start.elapsed() < Duration::from_secs(5) {
+            app.drain_bench_events(mock.as_ref(), &hw);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!app.bench.running);
+    };
+    app.start_undervolt_sweep(mock.as_ref(), &hw, config.clone(), false);
+    complete(&mut app);
+    assert_eq!(co::get_co(mock.as_ref(), &hw).unwrap().cores[0].margin, -5);
+    let original_file = std::fs::read(app.snapshot_store.last_state_path()).unwrap();
+    let original_error = app.bench.stop_and_join().unwrap_err().to_string();
+
+    config.steps = vec![0];
+    app.start_undervolt_sweep(mock.as_ref(), &hw, config.clone(), false);
+    assert!(!app.bench.running);
+    assert_eq!(
+        app.bench.stop_and_join().unwrap_err().to_string(),
+        original_error
+    );
+    assert_eq!(
+        std::fs::read(app.snapshot_store.last_state_path()).unwrap(),
+        original_file
+    );
+    assert_eq!(co::get_co(mock.as_ref(), &hw).unwrap().cores[0].margin, -5);
+
+    // A user restored the original CPU CO through the independent all-core setter.
+    co::set_co_all(mock.as_ref(), &hw, 0, false, false).unwrap();
+    app.start_undervolt_sweep(mock.as_ref(), &hw, config, false);
+    assert!(app.bench.running);
+    complete(&mut app);
+    app.bench.stop_and_join().unwrap();
+    assert!(app.bench.sweep_report.as_ref().unwrap().passed);
+}

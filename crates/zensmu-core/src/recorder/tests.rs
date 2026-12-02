@@ -368,3 +368,18 @@ fn convert_jsonl_or_csv_to_pts_handles_both_formats() {
         assert!(xml.contains("<RawString>70.00:80.00</RawString>"));
     }
 }
+
+#[test]
+fn pts_append_refuses_before_changing_existing_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("composite.xml");
+    fs::write(&path, "previous results").unwrap();
+    let result = TelemetryRecorder::open(RecordConfig {
+        path: path.clone(),
+        format: RecordFormat::Pts,
+        append: true,
+        ..Default::default()
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), "previous results");
+}

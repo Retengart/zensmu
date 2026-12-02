@@ -14,7 +14,7 @@ use crate::ops::{apu, co, pbo, pm_table, shaper};
 use crate::safety::bounds::{PBO_SCALAR_MAX, PBO_SCALAR_MIN};
 use crate::safety::snapshot::SmuStateSnapshot;
 use crate::transport::SmuTransport;
-use crate::types::{FreqTier, PlannedOp, ShaperTierMargins};
+use crate::types::{PlannedOp, ShaperTierMargins};
 
 /// Return `desired` only when it differs from `current` by more than `0.5`
 /// (avoids redundant SMU writes and BIOS Motherboard-PBO rejections).
@@ -30,7 +30,7 @@ fn skip_unchanged_u32(desired: Option<u32>, current: Option<f32>) -> Option<u32>
 
 fn skip_unchanged_scalar(desired: Option<u32>, current: Option<f32>) -> Option<u32> {
     match (desired, current) {
-        (Some(d), Some(c)) if c.is_finite() && (c - d as f32).abs() <= 0.05 => None,
+        (Some(d), Some(c)) if pbo::scalar_matches(c, d) => None,
         (d, _) => d,
     }
 }
@@ -161,6 +161,12 @@ pub fn apply_snapshot(
     allow_extreme: bool,
     dry_run: bool,
 ) -> Result<Vec<PlannedOp>> {
+    if snap.codename != hw.codename || snap.physical_cores != hw.topology.physical_cores {
+        return Err(crate::Error::ProfileTargetMismatch {
+            expected: format!("{} ({} cores)", snap.codename, snap.physical_cores),
+            actual: format!("{} ({} cores)", hw.codename, hw.topology.physical_cores),
+        });
+    }
     let mut ops = Vec::new();
     let caps = &hw.capabilities;
 
@@ -213,8 +219,10 @@ pub fn apply_snapshot(
                 .clamp(PBO_SCALAR_MIN as f32, PBO_SCALAR_MAX as f32) as u32
         });
 
+    let (ppt_w, fast_w) =
+        Profile::snapshot_ppt_fields(hw.codename, cap_if(caps.set_ppt.is_some(), snap.ppt_w));
     let pbo_desired = PboProfile {
-        ppt_w: cap_if(caps.set_ppt.is_some(), snap.ppt_w),
+        ppt_w,
         tdc_a: cap_if(caps.set_tdc.is_some(), snap.tdc_a),
         edc_a: cap_if(caps.set_edc.is_some(), snap.edc_a),
         tctl_c: cap_if(caps.set_tctl.is_some(), snap.tctl_c),
@@ -229,6 +237,7 @@ pub fn apply_snapshot(
 
     if hw.codename.is_apu() {
         let apu_desired = ApuProfile {
+            fast_w,
             stapm_w: cap_if(caps.set_stapm_limit.is_some(), snap.stapm_w),
             slow_w: cap_if(caps.set_slow_limit.is_some(), snap.slow_w),
             apu_slow_w: cap_if(caps.set_apu_slow_limit.is_some(), snap.apu_slow_w),
@@ -256,6 +265,32 @@ pub fn apply_profile(
     dry_run: bool,
 ) -> Result<Vec<PlannedOp>> {
     profile.validate_for(hw.codename, hw.topology.physical_cores, allow_extreme)?;
+    // Resolve every partial tier before a write to any section of the profile.
+    let mut baseline = None;
+    let mut shaper_plan = Vec::new();
+    if let Some(tiers) = &profile.curve_shaper {
+        for (&tier, update) in tiers {
+            let margins = match (update.low, update.med, update.high) {
+                (None, None, None) => continue,
+                (Some(low), Some(med), Some(high)) => ShaperTierMargins { low, med, high },
+                _ => {
+                    let state = match baseline {
+                        Some(state) => state,
+                        None => *baseline.insert(shaper::get_curve_shaper(transport, hw)?),
+                    };
+                    let before = state.tier(tier);
+                    ShaperTierMargins {
+                        low: update.low.unwrap_or(before.low),
+                        med: update.med.unwrap_or(before.med),
+                        high: update.high.unwrap_or(before.high),
+                    }
+                }
+            };
+            let planned =
+                shaper::set_curve_shaper_tier(transport, hw, tier, margins, allow_extreme, true)?;
+            shaper_plan.push((tier, margins, planned));
+        }
+    }
 
     let mut ops = Vec::new();
 
@@ -290,33 +325,12 @@ pub fn apply_profile(
         }
     }
 
-    if let Some(ref shaper_map) = profile.curve_shaper {
-        let current = if !dry_run && hw.capabilities.get_curve_shaper.is_some() {
-            shaper::get_curve_shaper(transport, hw).ok()
+    for (tier, margins, planned) in shaper_plan {
+        ops.push(if dry_run {
+            planned
         } else {
-            None
-        };
-
-        for tier in FreqTier::ALL {
-            if let Some(t_prof) = shaper_map.get(&tier) {
-                let base = current
-                    .map(|c| c.tier(tier))
-                    .unwrap_or(ShaperTierMargins::default());
-                let margins = ShaperTierMargins {
-                    low: t_prof.low.unwrap_or(base.low),
-                    med: t_prof.med.unwrap_or(base.med),
-                    high: t_prof.high.unwrap_or(base.high),
-                };
-                ops.push(shaper::set_curve_shaper_tier(
-                    transport,
-                    hw,
-                    tier,
-                    margins,
-                    allow_extreme,
-                    dry_run,
-                )?);
-            }
-        }
+            shaper::set_curve_shaper_tier(transport, hw, tier, margins, allow_extreme, false)?
+        });
     }
 
     if let Some(ref pbo_prof) = profile.pbo {
@@ -359,11 +373,129 @@ mod tests {
     use crate::hw::identity::detect_hardware;
     use crate::hw::topology::CpuTopology;
     use crate::transport::mock::MockTransport;
+    use crate::types::FreqTier;
 
     fn mock_hw(transport: &MockTransport) -> HardwareContext {
         let mut hw = detect_hardware(transport, false).unwrap();
         hw.topology = CpuTopology::synthetic(1, 8, 2);
         hw
+    }
+
+    #[test]
+    fn snapshot_restores_low_apu_ppt_through_fast_limit() {
+        let transport = MockTransport::phoenix_apu();
+        let hw = mock_hw(&transport);
+        let mut saved = SmuStateSnapshot::new(hw.codename, hw.topology.physical_cores);
+        saved.ppt_w = Some(7);
+        assert_ne!(
+            pm_table::read_telemetry(&transport, &hw)
+                .unwrap()
+                .ppt_limit_w,
+            Some(7.0)
+        );
+        let ops = apply_snapshot(&transport, &hw, &saved, false, false).unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(
+            pm_table::read_telemetry(&transport, &hw)
+                .unwrap()
+                .ppt_limit_w,
+            Some(7.0)
+        );
+    }
+
+    #[test]
+    fn failed_pbo_batch_restores_a_low_apu_fast_limit() {
+        let transport = MockTransport::phoenix_apu();
+        let hw = mock_hw(&transport);
+        let mut saved = SmuStateSnapshot::new(hw.codename, hw.topology.physical_cores);
+        saved.ppt_w = Some(7);
+        let scope = LimitScope::pbo(&pbo::PboSetRequest {
+            ppt_w: Some(50),
+            ..Default::default()
+        });
+        let original = crate::Error::InvalidInput("later write failed".into());
+        let crate::Error::LimitApplyFailed { recovery, .. } =
+            scope.recover(&transport, &hw, &saved, original)
+        else {
+            panic!("expected a partial-apply failure");
+        };
+        assert_eq!(
+            pm_table::read_telemetry(&transport, &hw)
+                .unwrap()
+                .ppt_limit_w,
+            Some(7.0),
+            "{recovery}"
+        );
+    }
+
+    #[test]
+    fn partial_shaper_plan_preserves_other_bands_and_matches_the_write() {
+        let transport = MockTransport::granite_ridge_9700x();
+        let hw = mock_hw(&transport);
+        let tier = FreqTier::High;
+        let original = ShaperTierMargins {
+            low: -10,
+            med: -12,
+            high: -14,
+        };
+        shaper::set_curve_shaper_tier(&transport, &hw, tier, original, false, false).unwrap();
+        let profile = Profile::from_toml_str(
+            "schema=1\n[target]\ncodename='granite-ridge'\n[curve_shaper.high]\nlow=-4\n",
+        )
+        .unwrap();
+
+        let plan = apply_profile(&transport, &hw, &profile, false, true).unwrap();
+        assert_eq!(
+            shaper::get_curve_shaper(&transport, &hw)
+                .unwrap()
+                .tier(tier),
+            original
+        );
+        let actual = apply_profile(&transport, &hw, &profile, false, false).unwrap();
+        let expected = ShaperTierMargins {
+            low: -4,
+            ..original
+        };
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].args[0], shaper::encode_shaper_tier(tier, expected));
+        assert_eq!(actual[0].args, plan[0].args);
+        assert_eq!(
+            shaper::get_curve_shaper(&transport, &hw)
+                .unwrap()
+                .tier(tier),
+            expected
+        );
+    }
+
+    #[test]
+    fn empty_and_fully_specified_shaper_tiers_do_not_need_a_baseline() {
+        let transport = MockTransport::granite_ridge_9700x();
+        let mut hw = mock_hw(&transport);
+        hw.capabilities.get_curve_shaper = None;
+        let profile = Profile::from_toml_str("schema=1\n[target]\ncodename='granite-ridge'\n[curve_shaper.min]\n[curve_shaper.high]\nlow=-1\nmed=-2\nhigh=-3\n").unwrap();
+        let planned = apply_profile(&transport, &hw, &profile, false, true).unwrap();
+        assert!(transport.history().is_empty());
+        let applied = apply_profile(&transport, &hw, &profile, false, false).unwrap();
+        assert_eq!(applied, planned);
+        assert_eq!(planned.len(), 1);
+    }
+
+    #[test]
+    fn missing_partial_shaper_baseline_aborts_before_co_writes() {
+        let transport = MockTransport::granite_ridge_9700x();
+        let hw = mock_hw(&transport);
+        let getter = hw.capabilities.get_curve_shaper.unwrap();
+        transport.set_reject_opcode(getter.opcode, crate::SmuStatus::Failed);
+        let profile = Profile::from_toml_str("schema=1\n[target]\ncodename='granite-ridge'\n[curve_optimizer]\nall=-2\n[curve_shaper.high]\nlow=-4\n").unwrap();
+
+        for dry_run in [true, false] {
+            let start = transport.history().len();
+            assert!(apply_profile(&transport, &hw, &profile, false, dry_run).is_err());
+            let history = transport.history();
+            assert!(history[start..]
+                .iter()
+                .all(|c| c.opcode == 1 || c.opcode == getter.opcode));
+        }
     }
 
     #[test]

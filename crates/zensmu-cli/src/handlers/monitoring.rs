@@ -117,12 +117,18 @@ pub(super) fn cmd_telemetry(
 
 pub(super) fn cmd_top(
     cli: &Cli,
-    transport: &dyn SmuTransport,
+    transport: &zensmu_core::transport::sysfs::SysfsTransport,
     interval: &str,
 ) -> Result<CliOutcome> {
     let interval_ms = bounds::parse_duration_ms(interval)?;
     let hw = probe_hw(cli, transport)?;
-    tui::run_tui(transport, &hw, interval_ms)?;
+    tui::run_tui(
+        std::sync::Arc::new(transport.clone()),
+        &hw,
+        interval_ms,
+        zensmu_core::safety::snapshot::SnapshotStore::new(super::state_dir(cli)),
+        super::persist_paths(cli),
+    )?;
     Ok(CliOutcome::Success)
 }
 

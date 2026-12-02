@@ -5,10 +5,22 @@ use super::{
 use crate::hw::profiles::{capabilities_for, CpuCapabilities};
 use crate::safety::bounds::{PBO_SCALAR_MAX, PBO_SCALAR_MIN};
 use crate::safety::snapshot::SmuStateSnapshot;
-use crate::types::FreqTier;
+use crate::types::{Codename, FreqTier};
 use std::collections::BTreeMap;
 
 impl Profile {
+    /// Map the shared PPT register to either PBO PPT or mobile Fast PPT.
+    pub(crate) fn snapshot_ppt_fields(
+        codename: Codename,
+        watts: Option<u32>,
+    ) -> (Option<u32>, Option<u32>) {
+        if codename.is_apu() && watts.is_some_and(|w| w < crate::safety::bounds::PPT_MIN_W) {
+            (None, watts)
+        } else {
+            (watts, None)
+        }
+    }
+
     /// Construct a declarative profile from a captured hardware [`SmuStateSnapshot`].
     ///
     /// Only fields that are actually writable on `snap.codename` (according to
@@ -72,7 +84,8 @@ impl Profile {
             None
         };
 
-        let ppt_w = cap_pos(snap.ppt_w, |c| c.set_ppt.is_some());
+        let (ppt_w, fast_w) =
+            Self::snapshot_ppt_fields(snap.codename, cap_pos(snap.ppt_w, |c| c.set_ppt.is_some()));
         let tdc_a = cap_pos(snap.tdc_a, |c| c.set_tdc.is_some());
         let edc_a = cap_pos(snap.edc_a, |c| c.set_edc.is_some());
         let tctl_c = cap_pos(snap.tctl_c, |c| c.set_tctl.is_some());
@@ -115,7 +128,8 @@ impl Profile {
             let dgpu_skin_temp_c =
                 cap_pos(snap.dgpu_skin_temp_c, |c| c.set_dgpu_skin_temp.is_some());
 
-            if stapm_w.is_some()
+            if fast_w.is_some()
+                || stapm_w.is_some()
                 || slow_w.is_some()
                 || apu_slow_w.is_some()
                 || tdc_soc_a.is_some()
@@ -126,7 +140,7 @@ impl Profile {
                 Some(ApuProfile {
                     stapm_w,
                     stapm_time_s: None,
-                    fast_w: None, // already represented by pbo.ppt_w
+                    fast_w,
                     slow_w,
                     slow_time_s: None,
                     apu_slow_w,

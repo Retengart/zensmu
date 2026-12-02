@@ -24,7 +24,6 @@ mod tests;
 use app::App;
 use crossterm::event::{self, Event};
 use render::draw_ui;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use terminal::{tty_io_err, TerminalGuard};
 
@@ -39,31 +38,46 @@ pub(super) const UNPRIV_MAILBOX_NOTE: &str =
     "Run with sudo for Curve Optimizer / Shaper / PBO mailbox readback";
 
 // ---------------------------------------------------------------------------
-// Public entrypoint (FROZEN SIGNATURE)
+// TUI entrypoint
 // ---------------------------------------------------------------------------
 
 /// Launch the interactive `btop`/`htop`-inspired `zensmu top` live TUI.
 pub fn run_tui(
-    transport: &dyn zensmu_core::transport::SmuTransport,
+    runtime_transport: std::sync::Arc<dyn zensmu_core::transport::SmuTransport>,
     hw: &zensmu_core::hw::identity::HardwareContext,
     interval_ms: u64,
+    snapshot_store: zensmu_core::safety::snapshot::SnapshotStore,
+    persist_paths: zensmu_core::safety::persist::PersistPaths,
 ) -> zensmu_core::Result<()> {
     let mut guard = TerminalGuard::new()?;
-    let mut app = App::new(interval_ms);
+    let mut app = App::with_runtime(
+        interval_ms,
+        runtime_transport.clone(),
+        snapshot_store,
+        persist_paths,
+    );
+    let transport = runtime_transport.as_ref();
 
     // Initial unprivileged PM table read + best-effort mailbox & persistence readback.
     app.poll_telemetry(transport, hw);
     app.refresh_mailbox(transport, hw);
     app.refresh_persist_status(hw);
 
+    let terminal_result = run_event_loop(&mut guard, &mut app, transport, hw);
+    finish_tui(&mut app, terminal_result)
+}
+
+fn run_event_loop(
+    guard: &mut TerminalGuard,
+    app: &mut App,
+    transport: &dyn zensmu_core::transport::SmuTransport,
+    hw: &zensmu_core::hw::identity::HardwareContext,
+) -> std::io::Result<()> {
     let mut last_tick = Instant::now();
 
     loop {
         app.drain_bench_events(transport, hw);
-        guard
-            .terminal
-            .draw(|frame| draw_ui(frame, &app, hw))
-            .map_err(tty_io_err)?;
+        guard.terminal.draw(|frame| draw_ui(frame, app, hw))?;
 
         let tick_duration = Duration::from_millis(app.interval_ms);
         let timeout = tick_duration
@@ -71,8 +85,8 @@ pub fn run_tui(
             .unwrap_or(Duration::ZERO)
             .min(Duration::from_millis(100));
 
-        if event::poll(timeout).map_err(tty_io_err)? {
-            if let Event::Key(key) = event::read().map_err(tty_io_err)? {
+        if event::poll(timeout)? {
+            if let Event::Key(key) = event::read()? {
                 if app.handle_key(key, transport, hw) {
                     break;
                 }
@@ -85,10 +99,21 @@ pub fn run_tui(
         }
     }
 
-    app.bench.stop_flag.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+fn finish_tui(app: &mut App, terminal_result: std::io::Result<()>) -> zensmu_core::Result<()> {
+    let shutdown_result = app.bench.stop_and_join();
     if let Some(mut rec) = app.recorder.take() {
         let _ = rec.flush();
     }
 
-    Ok(())
+    match (terminal_result, shutdown_result) {
+        (Err(terminal), Err(shutdown)) => Err(tty_io_err(std::io::Error::new(
+            terminal.kind(),
+            format!("{terminal}; {shutdown}"),
+        ))),
+        (Err(terminal), Ok(())) => Err(tty_io_err(terminal)),
+        (Ok(()), shutdown) => shutdown,
+    }
 }

@@ -12,7 +12,6 @@ use zensmu_core::bench::sweep::{
     self, format_sweep_markdown, SweepConfig, SweepPhase, SweepWorkload,
 };
 use zensmu_core::error::{Error, Result};
-use zensmu_core::ops::co;
 use zensmu_core::safety::bounds;
 use zensmu_core::safety::snapshot::SnapshotStore;
 use zensmu_core::session;
@@ -106,7 +105,7 @@ pub(super) fn cmd_sweep(
             confirmed: None,
             operations: planned,
             note: Some(format!(
-                "steps=[{step_list}], workload='{}', cooldown={}s, stops on first error and restores pre-sweep state",
+                "steps=[{step_list}], workload='{}', cooldown={}s, requires a restorable CPU CO baseline",
                 config.workload.label(hw.topology.logical_cpus),
                 config.cooldown_secs
             )),
@@ -120,7 +119,9 @@ pub(super) fn cmd_sweep(
     }
 
     let store = SnapshotStore::new(state_dir(cli));
-    let pre_snap = capture_and_store_snapshots(cli, transport, &hw, &store)?;
+    let pre_snap = capture_and_store_snapshots(cli, transport, &hw, &store)?
+        .ok_or_else(|| Error::InvalidInput("no pre-sweep snapshot available".into()))?;
+    let rollback = session::ConfirmationRollback::plan(&hw, &pre_snap, &planned)?;
 
     let show_progress = !cli.json && !cli.quiet && !sweep.show_cmd_output;
     let stderr_is_tty = io::stderr().is_terminal();
@@ -196,25 +197,14 @@ pub(super) fn cmd_sweep(
         eprintln!();
     }
 
-    // Play safe: always restore pre-sweep SMU snapshot unless --keep-last-passed
-    // was explicitly requested AND at least one step passed cleanly.
-    let restored_note = if sweep.keep_last_passed {
-        if let Some(best_co) = report.last_passed_co {
-            match co::set_co_all(transport, &hw, best_co, cli.allow_extreme, false) {
-                Ok(_) => format!("kept deepest passing CO {best_co} (--keep-last-passed)"),
-                Err(err) => {
-                    let fallback = restore_pre_sweep(transport, &hw, pre_snap.as_ref());
-                    format!("failed to apply CO {best_co} ({err}); {fallback}")
-                }
-            }
-        } else {
-            let fallback = restore_pre_sweep(transport, &hw, pre_snap.as_ref());
-            format!("no passing step to keep; {fallback}")
-        }
-    } else {
-        restore_pre_sweep(transport, &hw, pre_snap.as_ref())
-    };
-    report.restored_state = Some(restored_note);
+    sweep::finish_sweep(
+        transport,
+        &hw,
+        &mut report,
+        sweep.keep_last_passed,
+        cli.allow_extreme,
+        &rollback,
+    );
 
     let rendered = if cli.json {
         serde_json::to_string_pretty(&report).unwrap_or_default()
@@ -244,19 +234,5 @@ pub(super) fn cmd_sweep(
         Ok(CliOutcome::Success)
     } else {
         Ok(CliOutcome::ExitWithCode(1))
-    }
-}
-
-fn restore_pre_sweep(
-    transport: &dyn SmuTransport,
-    hw: &zensmu_core::hw::identity::HardwareContext,
-    pre_snap: Option<&zensmu_core::safety::snapshot::SmuStateSnapshot>,
-) -> String {
-    match pre_snap {
-        Some(snap) => match session::apply_snapshot(transport, hw, snap, true, false) {
-            Ok(ops) => format!("restored pre-sweep SMU snapshot ({} op(s))", ops.len()),
-            Err(err) => format!("WARNING: failed to restore pre-sweep snapshot: {err}"),
-        },
-        None => "no pre-sweep snapshot captured".into(),
     }
 }

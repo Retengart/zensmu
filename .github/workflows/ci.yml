@@ -57,3 +57,22 @@ jobs:
           ./target/release/zensmu completions bash >/dev/null
           ./target/release/zensmu completions zsh >/dev/null
           ./target/release/zensmu completions fish >/dev/null
+
+  arch-metadata:
+    name: Verify Arch package metadata
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare both source metadata files with their recipes
+        run: |
+          set -eu
+          work="$(mktemp -d)"
+          cp -R packaging/arch "$work/arch"
+          chown -R nobody "$work"
+          runuser -u nobody -- bash -s -- "$work" <<'CHECK'
+            set -euo pipefail
+            for recipe in "$1/arch" "$1/arch/zensmu-bin"; do
+              (cd "$recipe" && makepkg --printsrcinfo | diff -u .SRCINFO -)
+            done
+          CHECK

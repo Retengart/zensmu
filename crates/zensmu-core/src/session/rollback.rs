@@ -134,8 +134,8 @@ impl LimitScope {
         let mut changes = Vec::new();
         let mut unknown = Vec::new();
         macro_rules! limit {
-            ($section:ident, $ty:ident, $field:ident, $name:literal, $original:expr, $current:expr) => {
-                if self.$section.$field.is_some() {
+            ($requested:expr, $section:ident, $ty:ident, $field:ident, $name:expr, $original:expr, $current:expr) => {
+                if $requested {
                     match ($original, $current) {
                         (Some(original), Some(current)) if original != current => {
                             changes.push((
@@ -162,10 +162,36 @@ impl LimitScope {
                 .map(|value| value.round() as u32)
         };
         // APU Fast PPT and PBO PPT are the same limit on an APU. Restore it once.
-        if self.apu.fast_w.is_none() {
-            limit!(pbo, PboProfile, ppt_w, "PPT", before.ppt_w, current.ppt_w);
+        let ppt_requested = self.pbo.ppt_w.is_some() || self.apu.fast_w.is_some();
+        let ppt_name = if self.apu.fast_w.is_some() {
+            "Fast PPT"
+        } else {
+            "PPT"
+        };
+        let (_, fast_w) = Profile::snapshot_ppt_fields(hw.codename, before.ppt_w);
+        if fast_w.is_some() {
+            limit!(
+                ppt_requested,
+                apu,
+                ApuProfile,
+                fast_w,
+                ppt_name,
+                before.ppt_w,
+                current.ppt_w
+            );
+        } else {
+            limit!(
+                ppt_requested,
+                pbo,
+                PboProfile,
+                ppt_w,
+                ppt_name,
+                before.ppt_w,
+                current.ppt_w
+            );
         }
         limit!(
+            self.pbo.scalar.is_some(),
             pbo,
             PboProfile,
             scalar,
@@ -175,7 +201,7 @@ impl LimitScope {
         );
         macro_rules! fields {
             ($section:ident, $ty:ident; $( $field:ident / $snapshot:ident : $label:literal ),+ $(,)?) => {
-                $(limit!($section, $ty, $field, $label, before.$snapshot, current.$snapshot);)+
+                $(limit!(self.$section.$field.is_some(), $section, $ty, $field, $label, before.$snapshot, current.$snapshot);)+
             };
         }
         fields!(pbo, PboProfile;
@@ -186,7 +212,6 @@ impl LimitScope {
         );
         fields!(apu, ApuProfile;
             stapm_w / stapm_w: "STAPM",
-            fast_w / ppt_w: "Fast PPT",
             slow_w / slow_w: "Slow PPT",
             apu_slow_w / apu_slow_w: "APU Slow PPT",
             tdc_soc_a / tdc_soc_a: "SoC TDC",
