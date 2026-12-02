@@ -26,7 +26,8 @@ fn dkms_build_failure_does_not_replace_or_unload_the_previous_module() {
             commands.push(format!("{bin} {}", args.join(" ")));
             Ok(dkms_output(false, ""))
         },
-        || panic!("a failed build must never reach activation"),
+        |_| panic!("a failed build must never reach fallback verification"),
+        |_| panic!("a failed build must never reach activation"),
     );
     assert!(result.unwrap_err().to_string().contains("dkms build"));
     assert_eq!(commands, ["dkms build -m ryzen_smu -v new -k kernel-new"]);
@@ -66,13 +67,78 @@ fn cleanup_never_removes_candidates_installed_on_another_kernel() {
 fn driver_staging_directory_is_private() {
     use std::os::unix::fs::PermissionsExt;
     let path = cmd::make_temp_dir("zensmu-test").unwrap();
+    assert_eq!(path.parent(), Some(std::env::temp_dir().as_path()));
     let mode = fs::metadata(&path).unwrap().permissions().mode();
     fs::remove_dir(&path).unwrap();
     assert_eq!(mode & 0o777, 0o700);
 }
 
 #[test]
+fn temporary_parent_rejects_rewritable_ancestors_and_symlinks() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let uid = unsafe { libc::geteuid() };
+    let ancestor = fixture.path().join("ancestor");
+    let parent = ancestor.join("private tmp");
+    fs::create_dir_all(&parent).unwrap();
+    assert!(cmd::check_temp_parent(&parent, uid).is_ok());
+    fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(cmd::check_temp_parent(&parent, uid).is_err());
+    fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o1777)).unwrap();
+    assert!(cmd::check_temp_parent(&parent, uid).is_ok());
+    let alias = fixture.path().join("alias");
+    symlink(&parent, &alias).unwrap();
+    assert!(cmd::check_temp_parent(&alias, uid).is_err());
+}
+
+#[test]
+fn failed_dkms_removal_keeps_sources() {
+    let source = tempfile::tempdir().unwrap();
+    let marker = source.path().join(ZENSMU_MANAGED_MARKER);
+    fs::write(&marker, "old").unwrap();
+    let result = dkms::remove_dkms_tree("old", source.path(), |command, args| {
+        assert_eq!(command, "dkms");
+        assert_eq!(args, ["remove", "-m", "ryzen_smu", "-v", "old", "--all"]);
+        Ok(dkms_output(false, ""))
+    });
+    assert!(result.unwrap_err().to_string().contains("mock failure"));
+    assert!(marker.is_file());
+}
+
+#[test]
+fn removal_checks_the_loaded_build_and_the_exact_registered_target() {
+    let targets = vec![("managed".to_string(), "/fixture/src".into())];
+    let status = "ryzen_smu/managed, kernel-new, x86_64: installed\n";
+    let installed = |_: &str| Some("known-build".to_string());
+    assert!(dkms::owns_running_dkms_module(
+        Some(status),
+        "kernel-new",
+        &targets,
+        Some("known-build"),
+        installed
+    ));
+    assert!(!dkms::owns_running_dkms_module(
+        Some(status),
+        "kernel-new",
+        &targets,
+        Some("external-build"),
+        installed
+    ));
+    assert!(!dkms::owns_running_dkms_module(
+        Some(status),
+        "kernel-new",
+        &[],
+        Some("known-build"),
+        |_| panic!("an unrelated registration cannot own the running module")
+    ));
+}
+
+#[test]
 fn dkms_rolls_back_to_the_installed_version_for_the_affected_kernel() {
+    use dkms::ReplacementCheck;
+    use std::cell::{Cell, RefCell};
+
     let modules = concat!(
         "ryzen_smu/other, kernel-old, x86_64: installed\n",
         "ryzen_smu/candidate, kernel-new, x86_64: built\n",
@@ -80,8 +146,9 @@ fn dkms_rolls_back_to_the_installed_version_for_the_affected_kernel() {
     );
     let previous = dkms::installed_version_for_kernel(modules, "kernel-new");
     assert_eq!(previous, Some("old"));
-    let commands = std::cell::RefCell::new(Vec::new());
-    let mut load_attempts = 0;
+    let commands = RefCell::new(Vec::new());
+    let disk = Cell::new("old");
+    let live = Cell::new(Some("old"));
     let result = dkms::replace_dkms_version(
         "candidate",
         previous,
@@ -91,22 +158,59 @@ fn dkms_rolls_back_to_the_installed_version_for_the_affected_kernel() {
             commands
                 .borrow_mut()
                 .push(format!("{bin} {}", args.join(" ")));
-            let status = "ryzen_smu/candidate, kernel-new, x86_64: installed\n";
-            Ok(dkms_output(
-                true,
-                if args[0] == "status" { status } else { "" },
-            ))
+            match (bin, args[0]) {
+                ("dkms", "build") => {}
+                ("dkms", "install") => {
+                    if args[4] == "candidate" {
+                        assert_eq!(live.get(), Some("old"));
+                        disk.set("candidate");
+                    } else {
+                        assert_eq!(args[4], "old");
+                        assert_eq!(live.get(), None);
+                        disk.set("old");
+                    }
+                }
+                ("modprobe", "-r") => live.set(None),
+                ("dkms", "status") => {
+                    let status =
+                        format!("ryzen_smu/{}, kernel-new, x86_64: installed\n", disk.get());
+                    return Ok(dkms_output(true, &status));
+                }
+                _ => panic!("unexpected command {bin} {args:?}"),
+            }
+            Ok(dkms_output(true, ""))
         },
-        || {
-            load_attempts += 1;
-            commands.borrow_mut().push("activate".to_string());
-            if load_attempts == 1 {
+        |check| {
+            match check {
+                ReplacementCheck::BeforePromotion => {
+                    assert_eq!((disk.get(), live.get()), ("old", Some("old")));
+                }
+                ReplacementCheck::BeforeUnload(version) => {
+                    assert_eq!((disk.get(), live.get()), (version, Some("old")));
+                }
+                ReplacementCheck::BeforeRollbackUnload(version) => {
+                    assert_eq!((disk.get(), live.get()), (version, Some(version)));
+                }
+                ReplacementCheck::PreviousOnDisk => assert_eq!(disk.get(), "old"),
+            }
+            Ok(())
+        },
+        |expected| {
+            assert_eq!(
+                disk.get(),
+                expected,
+                "load must use the restored disk build"
+            );
+            live.set(Some(disk.get()));
+            commands.borrow_mut().push(format!("activate {expected}"));
+            if expected == "candidate" {
                 Err(crate::Error::InvalidInput("candidate did not start".into()))
             } else {
                 Ok(())
             }
         },
     );
+    assert_eq!((disk.get(), live.get()), ("old", Some("old")));
     let message = result.unwrap_err().to_string();
     assert!(message.contains("candidate did not start"), "{message}");
     assert!(
@@ -119,11 +223,53 @@ fn dkms_rolls_back_to_the_installed_version_for_the_affected_kernel() {
             "dkms build -m ryzen_smu -v candidate -k kernel-new",
             "dkms install -m ryzen_smu -v candidate -k kernel-new --force",
             "modprobe -r ryzen_smu",
-            "activate",
+            "activate candidate",
             "dkms status -m ryzen_smu -k kernel-new",
             "modprobe -r ryzen_smu",
             "dkms install -m ryzen_smu -v old -k kernel-new --force",
-            "activate",
+            "activate old",
+        ]
+    );
+}
+
+#[test]
+fn dkms_restores_disk_if_the_running_module_changes_before_unload() {
+    use dkms::ReplacementCheck;
+
+    let mut commands = Vec::new();
+    let result = dkms::replace_dkms_version(
+        "candidate",
+        Some("old"),
+        "kernel-new",
+        true,
+        |bin, args| {
+            commands.push(format!("{bin} {}", args.join(" ")));
+            let status = "ryzen_smu/candidate, kernel-new, x86_64: installed\n";
+            Ok(dkms_output(
+                true,
+                if args[0] == "status" { status } else { "" },
+            ))
+        },
+        |check| match check {
+            ReplacementCheck::BeforeUnload("candidate") => {
+                Err(crate::Error::InvalidInput("running driver changed".into()))
+            }
+            ReplacementCheck::BeforePromotion | ReplacementCheck::PreviousOnDisk => Ok(()),
+            _ => panic!("unload should not be attempted on the changed driver"),
+        },
+        |_| panic!("the changed running module must be left alone"),
+    );
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("running driver changed"));
+    assert_eq!(
+        commands,
+        [
+            "dkms build -m ryzen_smu -v candidate -k kernel-new",
+            "dkms install -m ryzen_smu -v candidate -k kernel-new --force",
+            "dkms status -m ryzen_smu -k kernel-new",
+            "dkms install -m ryzen_smu -v old -k kernel-new --force",
         ]
     );
 }
@@ -136,6 +282,50 @@ fn release_install_requires_the_dkms_checksum_asset() {
     ]}"#;
     let error = select_release_assets(json, ".deb").unwrap_err();
     assert!(error.to_string().contains(RYZEN_SMU_CHECKSUMS_ASSET));
+}
+
+#[test]
+fn release_package_version_uses_the_official_driver_asset_names() {
+    assert_eq!(
+        package::package_dkms_version("ryzen-smu-dkms_0.3.0_all.deb"),
+        Some("0.3.0")
+    );
+    assert_eq!(
+        package::package_dkms_version("ryzen-smu-dkms-0.3.0-1.noarch.rpm"),
+        Some("0.3.0")
+    );
+    assert_eq!(package::package_dkms_version("ryzen-smu-dkms.deb"), None);
+}
+
+#[test]
+fn release_package_requires_the_running_build_to_match_the_retained_dkms_build() {
+    let status = "ryzen_smu/old, kernel-new, x86_64: installed\n";
+    let installed_build = |version: &str| {
+        assert_eq!(version, "old");
+        Some("old-build".into())
+    };
+    for running in [None, Some("external-build")] {
+        let error =
+            package::verify_package_fallback(Some(status), "kernel-new", running, installed_build)
+                .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("does not match the retained DKMS build"));
+    }
+    assert!(package::verify_package_fallback(
+        Some(status),
+        "kernel-new",
+        Some("old-build"),
+        installed_build,
+    )
+    .is_ok());
+    assert!(package::verify_package_fallback(
+        Some(status),
+        "kernel-new",
+        Some("old-build"),
+        |_| None,
+    )
+    .is_err());
 }
 
 #[test]
@@ -551,6 +741,19 @@ fn stage_dkms_tree_copies_all_headers_atomically_and_protects_external_trees() {
         fs::read_to_string(external.join("drv.c")).unwrap(),
         "external\n"
     );
+
+    fs::remove_file(src.join("smu.c")).unwrap();
+    assert!(dkms::stage_dkms_tree_in(&usr_src, &src, "0.3.0").is_err());
+    assert!(
+        restaged.join("smu.c").is_file(),
+        "the last complete tree must survive"
+    );
+    let incomplete = usr_src.join("ryzen_smu-0.3.0-incomplete");
+    assert!(dkms::stage_dkms_tree_in(&usr_src, &src, "0.3.0-incomplete").is_err());
+    assert!(
+        !incomplete.exists(),
+        "incomplete sources must never be published"
+    );
 }
 
 #[test]
@@ -590,7 +793,10 @@ fn thin_packaging_hooks_are_consistent_valid_shell_and_delegate_to_zensmu() {
     }
 
     // Validate shell syntax for sh/bash hooks.
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = tempfile::Builder::new()
+        .prefix("zensmu hook ")
+        .tempdir()
+        .unwrap();
     for (name, shell, content) in [
         ("postinstall.sh", "/bin/sh", nfpm_post),
         ("preremove.sh", "/bin/sh", nfpm_pre),
@@ -598,10 +804,7 @@ fn thin_packaging_hooks_are_consistent_valid_shell_and_delegate_to_zensmu() {
     ] {
         let p = fixture.path().join(name);
         fs::write(&p, content).unwrap();
-        let out = Command::new(shell)
-            .args(["-n", &p.to_string_lossy()])
-            .output()
-            .unwrap();
+        let out = Command::new(shell).arg("-n").arg(&p).output().unwrap();
         assert!(
             out.status.success(),
             "{name} syntax error: {}",

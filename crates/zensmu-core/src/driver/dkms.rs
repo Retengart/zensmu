@@ -1,4 +1,7 @@
-use super::cmd::{command_exists, ensure_command_available, make_temp_dir, require_root, run_cmd};
+use super::cmd::{
+    command_exists, ensure_command_available, make_temp_dir, require_root, run_cmd,
+    trusted_temp_parent,
+};
 use super::lifecycle::load_driver;
 use super::status::inspect_driver_status;
 use super::{
@@ -8,7 +11,11 @@ use super::{
     ZENSMU_MANAGED_MARKER, ZENSMU_MODULES_LOAD_MARKER,
 };
 use crate::error::{Error, Result};
+use std::ffi::CString;
 use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -296,103 +303,84 @@ fn parse_makefile_version(src_dir: &Path) -> Option<String> {
     None
 }
 
-/// Stage a complete `ryzen_smu` DKMS source tree into `<usr_src>/ryzen_smu-<version>`
-/// atomically via a sibling temporary directory so an interrupted copy can never leave
-/// an unmarked directory behind that blocks subsequent installs.
+/// Publish a complete DKMS source tree with one atomic rename. Replacing an
+/// existing managed tree uses an exchange to keep its path connected throughout.
 pub(super) fn stage_dkms_tree_in(usr_src: &Path, src_dir: &Path, version: &str) -> Result<PathBuf> {
-    let dst_dir = usr_src.join(format!("ryzen_smu-{version}"));
-    let marker_path = dst_dir.join(ZENSMU_MANAGED_MARKER);
-    if dst_dir.exists() && !marker_path.is_file() {
+    if !valid_path_component(version) {
         return Err(Error::InvalidInput(format!(
-            "DKMS sources at {} are managed outside zensmu",
-            dst_dir.display(),
+            "invalid DKMS source version {version:?}"
         )));
     }
-
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let staging_dir = usr_src.join(format!(
-        ".ryzen_smu-{version}.staging.{}.{stamp}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&staging_dir).map_err(|source| Error::Io {
-        path: staging_dir.display().to_string(),
+    let dst_dir = usr_src.join(format!("ryzen_smu-{version}"));
+    let io_error = |path: &Path, source| Error::Io {
+        path: path.display().to_string(),
         source,
-    })?;
-
-    let populate = (|| -> Result<()> {
-        let entries = fs::read_dir(src_dir).map_err(|source| Error::Io {
-            path: src_dir.display().to_string(),
-            source,
-        })?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if !is_dkms_source_file(name) {
-                continue;
-            }
-            let dst_file = staging_dir.join(name);
-            fs::copy(&path, &dst_file).map_err(|source| Error::Io {
-                path: dst_file.display().to_string(),
-                source,
-            })?;
+    };
+    let rename_flags = match dst_dir.symlink_metadata() {
+        Ok(metadata) if metadata.is_dir() && dst_dir.join(ZENSMU_MANAGED_MARKER).is_file() => {
+            libc::RENAME_EXCHANGE
         }
-
-        let dkms_conf_path = staging_dir.join("dkms.conf");
-        fs::write(&dkms_conf_path, render_dkms_conf(version)).map_err(|source| Error::Io {
-            path: dkms_conf_path.display().to_string(),
-            source,
-        })?;
-
-        let staged_marker = staging_dir.join(ZENSMU_MANAGED_MARKER);
-        fs::write(&staged_marker, format!("{version}\n")).map_err(|source| Error::Io {
-            path: staged_marker.display().to_string(),
-            source,
-        })?;
-        Ok(())
-    })();
-
-    if let Err(err) = populate {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return Err(err);
-    }
-
-    if dst_dir.exists() {
-        let backup_dir = usr_src.join(format!(
-            ".ryzen_smu-{version}.backup.{}.{stamp}",
-            std::process::id()
-        ));
-        fs::rename(&dst_dir, &backup_dir).map_err(|source| {
-            let _ = fs::remove_dir_all(&staging_dir);
-            Error::Io {
-                path: dst_dir.display().to_string(),
-                source,
-            }
-        })?;
-        if let Err(source) = fs::rename(&staging_dir, &dst_dir) {
-            let _ = fs::rename(&backup_dir, &dst_dir);
-            let _ = fs::remove_dir_all(&staging_dir);
-            return Err(Error::Io {
-                path: dst_dir.display().to_string(),
-                source,
-            });
+        Ok(_) => {
+            return Err(Error::InvalidInput(format!(
+                "DKMS sources at {} are managed outside zensmu",
+                dst_dir.display()
+            )));
         }
-        let _ = fs::remove_dir_all(&backup_dir);
-    } else if let Err(source) = fs::rename(&staging_dir, &dst_dir) {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return Err(Error::Io {
-            path: dst_dir.display().to_string(),
-            source,
-        });
-    }
+        Err(source) if source.kind() == io::ErrorKind::NotFound => libc::RENAME_NOREPLACE,
+        Err(source) => return Err(io_error(&dst_dir, source)),
+    };
+    let staged = tempfile::Builder::new()
+        .prefix(".zensmu-dkms-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(usr_src)
+        .map_err(|source| io_error(usr_src, source))?;
 
+    for entry in fs::read_dir(src_dir).map_err(|source| io_error(src_dir, source))? {
+        let entry = entry.map_err(|source| io_error(src_dir, source))?;
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if is_dkms_source_file(name)
+            && entry
+                .file_type()
+                .map_err(|source| io_error(&path, source))?
+                .is_file()
+        {
+            fs::copy(&path, staged.path().join(name)).map_err(|source| io_error(&path, source))?;
+        }
+    }
+    for required in ["drv.c", "smu.c", "smu.h", "Makefile", "LICENSE"] {
+        if !staged.path().join(required).is_file() {
+            return Err(Error::InvalidInput(format!(
+                "missing DKMS source {}",
+                src_dir.join(required).display()
+            )));
+        }
+    }
+    let config = staged.path().join("dkms.conf");
+    fs::write(&config, render_dkms_conf(version)).map_err(|source| io_error(&config, source))?;
+    let marker = staged.path().join(ZENSMU_MANAGED_MARKER);
+    fs::write(&marker, format!("{version}\n")).map_err(|source| io_error(&marker, source))?;
+    fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o755))
+        .map_err(|source| io_error(staged.path(), source))?;
+
+    let from = CString::new(staged.path().as_os_str().as_bytes())
+        .expect("the staging directory was created successfully");
+    let to = CString::new(dst_dir.as_os_str().as_bytes())
+        .map_err(|_| Error::InvalidInput("invalid DKMS source directory".into()))?;
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            rename_flags,
+        )
+    } != 0
+    {
+        return Err(io_error(&dst_dir, io::Error::last_os_error()));
+    }
     Ok(dst_dir)
 }
 
@@ -443,6 +431,116 @@ pub(super) fn previous_for_replacement<'a>(
     Ok(previous)
 }
 
+pub(super) const RYZEN_SMU_MODULE_SYSFS: &str = "/sys/module/ryzen_smu";
+
+fn valid_path_component(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+}
+
+fn loaded_build_id(note: &[u8]) -> Option<String> {
+    let word = |start| {
+        Some(u32::from_ne_bytes(
+            note.get(start..start + 4)?.try_into().ok()?,
+        ))
+    };
+    if word(0)? != 4 || word(8)? != 3 || note.get(12..16)? != b"GNU\0" {
+        return None;
+    }
+    let size = usize::try_from(word(4)?).ok()?;
+    let bytes = note.get(16..16_usize.checked_add(size)?)?;
+    (!bytes.is_empty()).then(|| bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn module_build_id(path: &Path) -> Option<String> {
+    let file = path.to_str()?;
+    let decompressor = match path.extension()?.to_str()? {
+        "ko" => None,
+        "gz" => Some("gzip"),
+        "xz" => Some("xz"),
+        "zst" => Some("zstd"),
+        _ => return None,
+    };
+    let temp;
+    let raw_file = if let Some(program) = decompressor {
+        let output = run_cmd(program, &["-dc", "--", file], &[]).ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        temp = tempfile::NamedTempFile::new_in(trusted_temp_parent().ok()?).ok()?;
+        fs::write(temp.path(), output.stdout).ok()?;
+        temp.path().to_str()?
+    } else {
+        file
+    };
+    let notes = run_cmd("readelf", &["--notes", raw_file], &[("LC_ALL", "C")]).ok()?;
+    if !notes.status.success() {
+        return None;
+    }
+    let notes = std::str::from_utf8(&notes.stdout).ok()?;
+    let id = notes
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Build ID: "))?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_ascii_lowercase())
+}
+
+pub(super) fn installed_build_id(
+    version: &str,
+    kernel: &str,
+    module_path: Option<&Path>,
+) -> Option<String> {
+    // Both the resolver's actual file and the retained build must identify
+    // the same binary before that build can serve as a rollback target.
+    if !valid_path_component(version) || !valid_path_component(kernel) {
+        return None;
+    }
+    let artifacts = Path::new("/var/lib/dkms/ryzen_smu")
+        .join(version)
+        .join(kernel)
+        .join(std::env::consts::ARCH)
+        .join("module");
+    let id = module_build_id(module_path?)?;
+    for file in [
+        "ryzen_smu.ko",
+        "ryzen_smu.ko.zst",
+        "ryzen_smu.ko.xz",
+        "ryzen_smu.ko.gz",
+    ] {
+        let artifact = artifacts.join(file);
+        if artifact.is_file() {
+            return (module_build_id(&artifact)? == id).then_some(id);
+        }
+    }
+    None
+}
+
+pub(super) fn running_build_id() -> Option<String> {
+    let note = Path::new(RYZEN_SMU_MODULE_SYSFS).join("notes/.note.gnu.build-id");
+    loaded_build_id(&fs::read(note).ok()?)
+}
+
+pub(super) fn owns_running_dkms_module(
+    status: Option<&str>,
+    kernel: &str,
+    targets: &[(String, PathBuf)],
+    running_id: Option<&str>,
+    installed_id: impl FnOnce(&str) -> Option<String>,
+) -> bool {
+    let Some(running_id) = running_id else {
+        return false;
+    };
+    status
+        .and_then(|status| installed_version_for_kernel(status, kernel))
+        .filter(|version| targets.iter().any(|(target, _)| target == version))
+        .and_then(installed_id)
+        .as_deref()
+        == Some(running_id)
+}
+
 fn checked_command<F>(run: &mut F, command: &str, args: &[&str]) -> Result<()>
 where
     F: FnMut(&str, &[&str]) -> Result<Output>,
@@ -458,25 +556,38 @@ where
     )))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReplacementCheck<'a> {
+    BeforePromotion,
+    BeforeUnload(&'a str),
+    BeforeRollbackUnload(&'a str),
+    PreviousOnDisk,
+}
+
 /// Build before replacing the installed module. DKMS keeps the previous build
 /// registered when a different version is installed for the same kernel.
-pub(super) fn replace_dkms_version<F, G>(
+pub(super) fn replace_dkms_version<F, G, V>(
     candidate: &str,
     previous: Option<&str>,
     kernel: &str,
     was_loaded: bool,
     mut run: F,
+    mut verify_fallback: V,
     mut activate: G,
 ) -> Result<()>
 where
     F: FnMut(&str, &[&str]) -> Result<Output>,
-    G: FnMut() -> Result<()>,
+    G: FnMut(&str) -> Result<()>,
+    V: FnMut(ReplacementCheck<'_>) -> Result<()>,
 {
     checked_command(
         &mut run,
         "dkms",
         &["build", "-m", "ryzen_smu", "-v", candidate, "-k", kernel],
     )?;
+    if was_loaded {
+        verify_fallback(ReplacementCheck::BeforePromotion)?;
+    }
 
     let mut attempted_load = false;
     let result = (|| {
@@ -495,10 +606,11 @@ where
             ],
         )?;
         if was_loaded {
+            verify_fallback(ReplacementCheck::BeforeUnload(candidate))?;
             checked_command(&mut run, "modprobe", &["-r", "ryzen_smu"])?;
         }
         attempted_load = true;
-        activate()
+        activate(candidate)
     })();
 
     let (Err(error), Some(previous)) = (&result, previous) else {
@@ -509,10 +621,12 @@ where
         let still_installed = status.ok().filter(|o| o.status.success()).is_some_and(|o| {
             installed_version_for_kernel(&String::from_utf8_lossy(&o.stdout), kernel)
                 == Some(previous)
-        });
+        }) && (!was_loaded
+            || verify_fallback(ReplacementCheck::PreviousOnDisk).is_ok());
         let unload_candidate = if attempted_load {
             // A failed probe may leave a module loaded without a usable sysfs interface.
-            checked_command(&mut run, "modprobe", &["-r", "ryzen_smu"])
+            verify_fallback(ReplacementCheck::BeforeRollbackUnload(candidate))
+                .and_then(|()| checked_command(&mut run, "modprobe", &["-r", "ryzen_smu"]))
         } else {
             Ok(())
         };
@@ -532,13 +646,16 @@ where
                 ],
             )?;
         }
+        if was_loaded && !still_installed {
+            verify_fallback(ReplacementCheck::PreviousOnDisk)?;
+        }
         unload_candidate.map_err(|error| {
             Error::InvalidInput(format!(
                 "previous module is installed on disk, but unloading the failed candidate could not be verified: {error}",
             ))
         })?;
         if was_loaded && attempted_load {
-            activate()?;
+            activate(previous)?;
         }
         Ok::<(), Error>(())
     })();
@@ -574,15 +691,26 @@ where
             "candidate is still installed on a kernel".into(),
         ));
     }
+    remove_dkms_tree(candidate, source_dir, &mut run)
+}
+
+pub(super) fn remove_dkms_tree<F>(version: &str, source_dir: &Path, mut run: F) -> Result<()>
+where
+    F: FnMut(&str, &[&str]) -> Result<Output>,
+{
     checked_command(
         &mut run,
         "dkms",
-        &["remove", "-m", "ryzen_smu", "-v", candidate, "--all"],
+        &["remove", "-m", "ryzen_smu", "-v", version, "--all"],
     )?;
-    fs::remove_dir_all(source_dir).map_err(|source| Error::Io {
-        path: source_dir.display().to_string(),
-        source,
-    })
+    match fs::remove_dir_all(source_dir) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(Error::Io {
+            path: source_dir.display().to_string(),
+            source,
+        }),
+    }
 }
 
 /// Remove older `zensmu`-managed DKMS registrations once `active_version` is
@@ -750,7 +878,7 @@ pub(super) fn install_via_dkms(
     let use_bundled = !force_upstream && bundled_dir.join("dkms.conf").is_file();
     let method_label = if use_bundled { "dkms" } else { "source" };
     let pinned = pinned_driver_release();
-    let previous = previous_for_replacement(
+    previous_for_replacement(
         before.loaded || before.module_installed,
         before.dkms_status.as_deref(),
         &before.kernel_release,
@@ -842,6 +970,66 @@ pub(super) fn install_via_dkms(
     ensure_command_available("make", "install `make` / build tools first")?;
     ensure_command_available("gcc", "install `gcc` / C compiler first")?;
     ensure_command_available("dkms", "install `dkms` and kernel headers first")?;
+
+    let before = inspect_driver_status(sysfs_path);
+    let was_loaded = before.loaded || Path::new(RYZEN_SMU_MODULE_SYSFS).is_dir();
+    let previous = previous_for_replacement(
+        was_loaded || before.module_installed,
+        before.dkms_status.as_deref(),
+        &before.kernel_release,
+    )?;
+    let resolved_build_id = |version: &str| {
+        let resolved = run_cmd("modinfo", &["-n", "ryzen_smu"], &[]).ok()?;
+        if !resolved.status.success() {
+            return None;
+        }
+        let resolved = String::from_utf8_lossy(&resolved.stdout);
+        installed_build_id(
+            version,
+            &before.kernel_release,
+            Some(Path::new(resolved.trim())),
+        )
+    };
+    let fallback = if was_loaded {
+        previous.and_then(resolved_build_id)
+    } else {
+        None
+    };
+    let previous_in_memory = || fallback.is_some() && running_build_id() == fallback;
+    let previous_on_disk =
+        || fallback.is_some() && previous.and_then(resolved_build_id) == fallback;
+    let verify_fallback = |point: ReplacementCheck<'_>| {
+        let running = || Path::new(RYZEN_SMU_MODULE_SYSFS).is_dir() || sysfs_path.exists();
+        let problem = match point {
+            ReplacementCheck::BeforePromotion if !previous_in_memory() || !previous_on_disk() => {
+                "the running module does not match the retained DKMS build"
+            }
+            ReplacementCheck::BeforeUnload(_) if !previous_in_memory() => {
+                "the running module changed while installing the DKMS candidate"
+            }
+            ReplacementCheck::BeforeUnload(candidate) if resolved_build_id(candidate).is_none() => {
+                "the installed DKMS candidate could not be verified before unloading the running module"
+            }
+            ReplacementCheck::BeforeRollbackUnload(candidate) if running() => {
+                let expected = resolved_build_id(candidate);
+                if expected.is_some() && running_build_id() == expected {
+                    return Ok(());
+                }
+                "the running module is not the DKMS candidate being rolled back"
+            }
+            ReplacementCheck::PreviousOnDisk if !previous_on_disk() => {
+                "the previous DKMS build could not be verified on disk"
+            }
+            _ => return Ok(()),
+        };
+        Err(Error::InvalidInput(format!(
+            "{}: {problem}",
+            before.kernel_release
+        )))
+    };
+    if was_loaded {
+        verify_fallback(ReplacementCheck::BeforePromotion)?;
+    }
 
     let mut temp_dir: Option<PathBuf> = None;
 
@@ -942,9 +1130,28 @@ pub(super) fn install_via_dkms(
             &smu_ver,
             previous,
             &before.kernel_release,
-            before.loaded,
+            was_loaded,
             |command, args| run_cmd(command, args, &[]),
-            || load_driver(sysfs_path, false, false).map(|_| ()),
+            verify_fallback,
+            |expected| {
+                let loaded = load_driver(sysfs_path, false, false)?;
+                if was_loaded {
+                    let disk = installed_build_id(
+                        expected,
+                        &before.kernel_release,
+                        loaded.status.module_path.as_deref().map(Path::new),
+                    );
+                    if disk.is_none()
+                        || running_build_id() != disk
+                        || (previous == Some(expected) && disk != fallback)
+                    {
+                        return Err(Error::InvalidInput(format!(
+                            "the loaded module does not match expected ryzen_smu/{expected}"
+                        )));
+                    }
+                }
+                Ok(())
+            },
         ) {
             // On a fresh install where `dkms install` succeeded and only `modprobe`
             // failed (e.g. UEFI Secure Boot / un-enrolled MOK), keep the installed

@@ -16,6 +16,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build-and-publish:
@@ -26,11 +27,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Resolve version
         id: meta
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${RELEASE_TAG}"
           VERSION="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -63,11 +65,29 @@ jobs:
           cargo test --workspace --locked
 
       - name: Build release binaries
-        run: cargo build --release --workspace --locked
+        run: |
+          cargo build --release --workspace --locked
+          test "$(./target/release/zensmu --version)" = "zensmu ${RELEASE_TAG#v}"
 
       - name: Fetch verified pinned ryzen_smu DKMS sources
-        id: bundled_smu
-        run: bash packaging/scripts/fetch-ryzen-smu-dkms.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ -f packaging/ryzen_smu.lock ]]; then
+            bash packaging/scripts/fetch-ryzen-smu-dkms.sh
+          else
+            # Tags predating the lockfile must reuse their published driver sources.
+            bundle="zensmu-${RELEASE_TAG}-x86_64-unknown-linux-gnu"
+            gh release download "$RELEASE_TAG" --dir "$RUNNER_TEMP" \
+              --pattern "$bundle.tar.gz" --pattern "$bundle.tar.gz.sha256"
+            (cd "$RUNNER_TEMP" && sha256sum --check "$bundle.tar.gz.sha256")
+            mkdir -p build/ryzen_smu_src
+            tar -C build/ryzen_smu_src --strip-components=3 -xzf "$RUNNER_TEMP/$bundle.tar.gz" \
+              "$bundle/packaging/ryzen_smu-dkms"
+            test -s build/ryzen_smu_src/dkms.conf
+            test -s build/ryzen_smu_src/VERSION
+          fi
 
       - name: Generate shell completions & stage tarball
         env:

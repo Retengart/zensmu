@@ -1,4 +1,8 @@
 use super::cmd::{ensure_command_available, make_temp_dir, require_root, run_cmd};
+use super::dkms::{
+    installed_build_id, installed_version_for_kernel, previous_for_replacement, running_build_id,
+    RYZEN_SMU_MODULE_SYSFS,
+};
 use super::status::inspect_driver_status;
 use super::{
     append_secure_boot_hint_if_blocked, ensure_modules_load_step, DistroFamily, DriverActionOutput,
@@ -104,6 +108,11 @@ pub(super) fn install_via_release_package(
         .next()
         .filter(|s| !s.is_empty())
         .unwrap_or("ryzen-smu-dkms.pkg");
+    let version = package_dkms_version(filename).ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "cannot identify the DKMS release version from {filename}"
+        ))
+    })?;
 
     let workdir = make_temp_dir("zensmu-driver-pkg")?;
     let pkg_path = workdir.join(filename);
@@ -141,17 +150,39 @@ pub(super) fn install_via_release_package(
         }
         notes.push(format!("Verified SHA256 ({expected})"));
 
+        let mut had_live_module = before.loaded;
+        // Package scripts may reload the module. Inspect again after download
+        // and immediately before each package manager invocation.
+        let mut install_package = |bin: &str, args: &[&str], envs: &[(&str, &str)]| {
+            let current = inspect_driver_status(sysfs_path);
+            if current.loaded || Path::new(RYZEN_SMU_MODULE_SYSFS).is_dir() {
+                verify_package_fallback(
+                    current.dkms_status.as_deref(),
+                    &current.kernel_release,
+                    running_build_id().as_deref(),
+                    |version| {
+                        installed_build_id(
+                            version,
+                            &current.kernel_release,
+                            current.module_path.as_deref().map(Path::new),
+                        )
+                    },
+                )?;
+                had_live_module = true;
+            }
+            run_cmd(bin, args, envs)
+        };
         match before.distro_family {
             DistroFamily::Debian => {
                 let hdr_pkg = format!("linux-headers-{}", before.kernel_release);
-                let out = run_cmd(
+                let out = install_package(
                     "apt-get",
                     &["install", "-y", &hdr_pkg, &pkg_path_str],
                     &[("DEBIAN_FRONTEND", "noninteractive")],
                 )?;
                 if !out.status.success() {
                     // Retry without exact kernel header package in case distro uses generic headers
-                    let retry = run_cmd(
+                    let retry = install_package(
                         "apt-get",
                         &["install", "-y", &pkg_path_str],
                         &[("DEBIAN_FRONTEND", "noninteractive")],
@@ -169,9 +200,9 @@ pub(super) fn install_via_release_package(
             }
             DistroFamily::Fedora => {
                 let hdr_pkg = format!("kernel-devel-{}", before.kernel_release);
-                let out = run_cmd("dnf", &["install", "-y", &hdr_pkg, &pkg_path_str], &[])?;
+                let out = install_package("dnf", &["install", "-y", &hdr_pkg, &pkg_path_str], &[])?;
                 if !out.status.success() {
-                    let retry = run_cmd("dnf", &["install", "-y", &pkg_path_str], &[])?;
+                    let retry = install_package("dnf", &["install", "-y", &pkg_path_str], &[])?;
                     if !retry.status.success() {
                         return Err(Error::InvalidInput(format!(
                             "dnf install failed: {}",
@@ -181,7 +212,7 @@ pub(super) fn install_via_release_package(
                 }
             }
             DistroFamily::OpenSuse => {
-                let out = run_cmd(
+                let out = install_package(
                     "zypper",
                     &[
                         "--non-interactive",
@@ -199,6 +230,28 @@ pub(super) fn install_via_release_package(
                 }
             }
             DistroFamily::Arch | DistroFamily::Other => {}
+        }
+
+        // A package manager can report a completed transaction despite a failed
+        // package hook. Verify the resolved driver before reporting success.
+        let installed = inspect_driver_status(sysfs_path);
+        let disk_id = installed_build_id(
+            version,
+            &installed.kernel_release,
+            installed.module_path.as_deref().map(Path::new),
+        );
+        if installed
+            .dkms_status
+            .as_deref()
+            .and_then(|status| installed_version_for_kernel(status, &installed.kernel_release))
+            != Some(version)
+            || disk_id.is_none()
+            || (had_live_module && running_build_id() != disk_id)
+        {
+            return Err(Error::InvalidInput(format!(
+                "release package did not install a verified ryzen_smu/{version} for {}; inspect the DKMS package hook output",
+                installed.kernel_release
+            )));
         }
 
         super::configure_autoload_and_modprobe(
@@ -227,6 +280,34 @@ pub(super) fn install_via_release_package(
         notes,
         status: after,
     })
+}
+
+pub(super) fn verify_package_fallback(
+    status: Option<&str>,
+    kernel: &str,
+    running_id: Option<&str>,
+    installed_id: impl FnOnce(&str) -> Option<String>,
+) -> Result<()> {
+    let previous = previous_for_replacement(true, status, kernel)?;
+    let disk_id = previous.and_then(installed_id);
+    if disk_id.is_none() || running_id != disk_id.as_deref() {
+        return Err(Error::InvalidInput(format!(
+            "cannot safely install the driver package for {kernel}: the running module does not match the retained DKMS build"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn package_dkms_version(filename: &str) -> Option<&str> {
+    let version = if let Some(deb) = filename.strip_prefix("ryzen-smu-dkms_") {
+        deb.strip_suffix("_all.deb")?
+    } else {
+        let rpm = filename
+            .strip_prefix("ryzen-smu-dkms-")?
+            .strip_suffix(".noarch.rpm")?;
+        rpm.rsplit_once('-')?.0
+    };
+    (!version.is_empty()).then_some(version)
 }
 
 /// Extract the package and required SHA-256 manifest URLs from GitHub Release JSON.

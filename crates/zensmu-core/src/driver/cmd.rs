@@ -1,7 +1,7 @@
 use crate::error::{Error, Result};
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 pub(super) fn require_root(action: &str) -> Result<()> {
@@ -47,19 +47,54 @@ pub(super) fn run_cmd(
 }
 
 pub(super) fn make_temp_dir(prefix: &str) -> Result<PathBuf> {
-    let pid = std::process::id();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = PathBuf::from("/tmp").join(format!("{prefix}-{pid}-{nanos}"));
-    // A privileged package install must own the staging directory exclusively.
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&dir)
-        .map_err(|e| Error::Io {
-            path: dir.display().to_string(),
-            source: e,
+    let parent = trusted_temp_parent()?;
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&parent)
+        .map(tempfile::TempDir::keep)
+        .map_err(|source| Error::Io {
+            path: parent.display().to_string(),
+            source,
+        })
+}
+
+pub(super) fn trusted_temp_parent() -> Result<PathBuf> {
+    let parent = std::env::temp_dir();
+    check_temp_parent(&parent, unsafe { libc::geteuid() })?;
+    Ok(parent)
+}
+
+pub(super) fn check_temp_parent(parent: &Path, uid: u32) -> Result<()> {
+    let invalid = |path: &Path| {
+        Error::InvalidInput(format!(
+            "temporary directory {} must use trusted, nonsymlink directories",
+            path.display()
+        ))
+    };
+    if !parent.is_absolute()
+        || parent
+            .components()
+            .any(|entry| entry == Component::ParentDir)
+    {
+        return Err(invalid(parent));
+    }
+
+    // Validate from the root down so any checked entry stays in a directory
+    // where an untrusted process cannot replace it.
+    let mut path = PathBuf::new();
+    for component in parent.components() {
+        path.push(component);
+        let metadata = fs::symlink_metadata(&path).map_err(|source| Error::Io {
+            path: path.display().to_string(),
+            source,
         })?;
-    Ok(dir)
+        if !metadata.is_dir()
+            || (metadata.uid() != 0 && metadata.uid() != uid)
+            || (metadata.mode() & 0o022 != 0 && metadata.mode() & libc::S_ISVTX == 0)
+        {
+            return Err(invalid(&path));
+        }
+    }
+    Ok(())
 }
