@@ -2,6 +2,14 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.8.1] - 2026-12-02
+- Added verified RSMU-only Curve Optimizer (`0xA3`/`0x06`/`0x07`) and PBO/status opcodes for Zen 5 Threadripper / Threadripper PRO 9000WX (`Shimada Peak`, 12-CCD / 96-core addressing verified, without inheriting `zen5_desktop()` so `RSMU 0xA6` stays `GetLN2Mode`, #23).
+- Raised hard APU power ceiling (`APU_POWER_MAX_W`) from `150 W` to `500 W` so OEM EC-governed mobile profiles (e.g. Ryzen 9 6900HX factory `STAPM=204 W`, `Slow=170 W`) validate cleanly in live snapshots, rollbacks, and `zensmu persist save`, while preserving conservative `100 W`/`120 W` interactive soft limits (#24).
+- Fixed SMU status & ioctl integrity: dropped the trailing non-atomic `read_smn(rsp_addr)` readback after atomic `/dev/ryzen_smu` ioctl calls and prevented a stale `hw_status == Ok` from masking explicit driver failure statuses (#21).
+- Hardened profile validation & Curve Shaper preservation: added `#[serde(deny_unknown_fields)]` on profile schemas, rejected conflicting `pbo.ppt_w != apu.fast_w`, resolved partial Curve Shaper baselines before mutating any section, verified CPU codename and core count on snapshot apply, and added Vermeer B0 (`0x20`) + idle Zen 2/3 EDC floor fixes (#21).
+- Hardened sweep rollback, TUI shutdown & external workload handling: unified `finish_sweep()`, wired TUI workers to honor `--sysfs-path`/`--state-dir`, joined worker threads on exit/Drop while preserving unresolved rollback failures across terminal I/O errors and retries, ran external `--cmd` workloads in their own process group with `TOSTOP` validation and leftover-descendant cleanup, and fixed PTS recorder `--append`/cap handling, `modules-load.d` comment preservation, GUI boot badge alignment, and release tag checkout (#21).
+- Switched driver staging directories to private `0700` `tempfile::TempDir` with trusted-parent validation and stdin-based `sha256sum` verification (#22).
+
 ## [v0.8.0] - 2026-12-01
 - Added native atomic `/dev/ryzen_smu` ioctl (`RYZEN_SMU_TRANSACTION`) support in `SysfsTransport` for [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) `v0.3.0+`, with automatic fallback to `flock`-serialized sysfs on legacy `0.1.7`–`0.2.x` drivers.
 - Consolidated all DKMS lifecycle logic (build-before-replace, rollback, post-success pruning, DKMS 2.8/3.x parsing, UEFI Secure Boot preservation, and atomic staging of all `*.c`/`*.h` sources) into a single tested Rust engine exposed via `zensmu driver sync --hook` / `zensmu driver uninstall --hook`, replacing ~550 lines of duplicated shell scripts across Arch, DEB, RPM, and COPR package hooks.
