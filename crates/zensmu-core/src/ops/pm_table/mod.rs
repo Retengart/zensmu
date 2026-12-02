@@ -179,19 +179,21 @@ fn scale_zen23_edc(
                 let v = read_f32_sane(raw, Some(scaling.core_c0_offset + i * 4), 0.0, 100.5)?;
                 sum += v;
             }
-            (sum > 0.0).then_some((sum / (divisor * 100.0)).clamp(0.0, 1.0))
+            Some((sum / (divisor * 100.0)).clamp(0.0, 1.0))
         });
 
-        from_cores.or_else(|| {
-            read_f32_sane(
-                raw,
-                Some(scaling.avg_core_count_offset),
-                0.0,
-                scaling.core_slots as f32 + 0.5,
-            )
-            .filter(|&v| v > 0.0)
-            .map(|avg_cores| (avg_cores / divisor).clamp(0.0, 1.0))
-        })
+        from_cores
+            .filter(|&fraction| fraction > 0.0)
+            .or_else(|| {
+                read_f32_sane(
+                    raw,
+                    Some(scaling.avg_core_count_offset),
+                    0.0,
+                    scaling.core_slots as f32 + 0.5,
+                )
+                .map(|avg_cores| (avg_cores / divisor).clamp(0.0, 1.0))
+            })
+            .or(from_cores)
     };
 
     match avg_c0_fraction {

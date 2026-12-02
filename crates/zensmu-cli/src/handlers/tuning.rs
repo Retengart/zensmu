@@ -193,24 +193,19 @@ pub(super) fn cmd_shaper(
                         validated_updates.push((band, m));
                     }
 
-                    // Read existing tier first so partial temperature updates preserve unspecified bands.
-                    // In --dry-run mode, fall back to zeroed margins if unprivileged readback fails.
-                    let existing_tier = match shaper::get_curve_shaper(transport, &hw) {
-                        Ok(st) => st.tier(tier),
-                        Err(_) if cli.dry_run => ShaperTierMargins::default(),
-                        Err(err) => return Err(err),
-                    };
-
-                    let mut target = existing_tier;
-                    for (band, m) in validated_updates {
-                        match band {
-                            TempBand::Low => target.low = m,
-                            TempBand::Med => target.med = m,
-                            TempBand::High => target.high = m,
-                        }
-                    }
-
                     execute_mutation(cli, transport, &hw, "shaper set", confirm_secs, |dry_run| {
+                        let mut target = if validated_updates.len() == TempBand::ALL.len() {
+                            ShaperTierMargins::default()
+                        } else {
+                            shaper::get_curve_shaper(transport, &hw)?.tier(tier)
+                        };
+                        for &(band, margin) in &validated_updates {
+                            match band {
+                                TempBand::Low => target.low = margin,
+                                TempBand::Med => target.med = margin,
+                                TempBand::High => target.high = margin,
+                            }
+                        }
                         Ok(vec![shaper::set_curve_shaper_tier(
                             transport,
                             &hw,

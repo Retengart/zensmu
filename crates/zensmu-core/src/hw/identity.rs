@@ -108,7 +108,7 @@ pub fn verify_codename_against_cpuid(codename: Codename, cpuid: &CpuidInfo) -> R
         Codename::Milan => Some((0x19, &[0x01])),
         Codename::Chagall => Some((0x19, &[0x08])),
         Codename::StormPeak => Some((0x19, &[0x18])),
-        Codename::Vermeer => Some((0x19, &[0x21])),
+        Codename::Vermeer => Some((0x19, &[0x20, 0x21])),
         Codename::Rembrandt => Some((0x19, &[0x40, 0x44])),
         Codename::Cezanne => Some((0x19, &[0x50])),
         Codename::Raphael => Some((0x19, &[0x61])),
@@ -312,6 +312,7 @@ mod tests {
         assert!(verify_codename_against_cpuid(Codename::CastlePeak, &mk(0x17, 0x31)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::Renoir, &mk(0x17, 0x60)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::Lucienne, &mk(0x17, 0x68)).is_ok());
+        assert!(verify_codename_against_cpuid(Codename::Vermeer, &mk(0x19, 0x20)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::Vermeer, &mk(0x19, 0x21)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::Chagall, &mk(0x19, 0x08)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::Cezanne, &mk(0x19, 0x50)).is_ok());

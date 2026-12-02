@@ -30,6 +30,34 @@ struct RyzenSmuTransaction {
     args: [u32; 6],
 }
 
+impl RyzenSmuTransaction {
+    fn submit(&mut self, file: &File) -> std::io::Result<()> {
+        // SAFETY: self is writable for exactly the layout encoded in the request.
+        let rc = unsafe {
+            libc::ioctl(
+                file.as_raw_fd(),
+                RYZEN_SMU_TRANSACTION_IOCTL,
+                self as *mut Self,
+            )
+        };
+        if rc < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn mailbox_response(self) -> MailboxResponse {
+        MailboxResponse {
+            driver_status: SmuStatus::from_raw(self.status).unwrap_or(SmuStatus::Failed),
+            // The ioctl captures this command's status and words atomically. A
+            // later register read could observe a different caller's command.
+            hw_status: None,
+            args: self.args,
+        }
+    }
+}
+
 fn read_pm_snapshot(mut read: impl FnMut() -> Result<Vec<u8>>) -> Result<Vec<u8>> {
     // A chunked driver can return EAGAIN after replacing a snapshot. Reopen from offset zero.
     for _ in 0..2 {
@@ -99,6 +127,14 @@ impl SysfsTransport {
     /// - `Err(_)` on any other open/ioctl failure — callers MUST NOT replay via sysfs
     ///   because the SMU command may already have executed.
     fn try_ioctl(&self, tx: &mut RyzenSmuTransaction) -> Result<Option<()>> {
+        self.try_ioctl_with(tx, RyzenSmuTransaction::submit)
+    }
+
+    fn try_ioctl_with(
+        &self,
+        tx: &mut RyzenSmuTransaction,
+        submit: impl FnOnce(&mut RyzenSmuTransaction, &File) -> std::io::Result<()>,
+    ) -> Result<Option<()>> {
         let Some(ref path) = self.ioctl_path else {
             return Ok(None);
         };
@@ -107,21 +143,11 @@ impl SysfsTransport {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(map_io_err(path, e)),
         };
-        let rc = unsafe {
-            libc::ioctl(
-                file.as_raw_fd(),
-                RYZEN_SMU_TRANSACTION_IOCTL,
-                tx as *mut RyzenSmuTransaction,
-            )
-        };
-        if rc == 0 {
-            return Ok(Some(()));
+        match submit(tx, &file) {
+            Ok(()) => Ok(Some(())),
+            Err(error) if error.raw_os_error() == Some(libc::ENOTTY) => Ok(None),
+            Err(error) => Err(map_io_err(path, error)),
         }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::ENOTTY) {
-            return Ok(None);
-        }
-        Err(map_io_err(path, err))
     }
 
     fn ensure_loaded(&self) -> Result<()> {
@@ -347,15 +373,7 @@ impl SmuTransport for SysfsTransport {
             args,
         };
         if self.try_ioctl(&mut tx)?.is_some() {
-            let driver_status = SmuStatus::from_raw(tx.status).unwrap_or(SmuStatus::Failed);
-            let hw_status = verify_rsp_smn_addr
-                .and_then(|rsp_addr| self.read_smn(rsp_addr).ok())
-                .and_then(|raw_hw| SmuStatus::from_raw(raw_hw).ok());
-            return Ok(MailboxResponse {
-                driver_status,
-                hw_status,
-                args: tx.args,
-            });
+            return Ok(tx.mailbox_response());
         }
 
         // Fallback for legacy drivers (`0.1.7`–`0.2.x`): hold exclusive cross-process lock
@@ -453,7 +471,77 @@ mod tests {
     #[test]
     fn ryzen_smu_transaction_abi_matches_kernel_layout() {
         assert_eq!(std::mem::size_of::<RyzenSmuTransaction>(), 36);
+        assert_eq!(std::mem::offset_of!(RyzenSmuTransaction, args), 12);
         assert_eq!(RYZEN_SMU_TRANSACTION_IOCTL, 0xC024_B700);
+        assert_eq!((TX_KIND_RSMU, TX_KIND_MP1, TX_KIND_SMN_READ), (0, 1, 3));
+    }
+
+    #[test]
+    fn custom_sysfs_root_uses_only_its_legacy_files_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ["mp1_smu_cmd", "smu_args"] {
+            fs::write(root.join(name), []).unwrap();
+        }
+        let transport = SysfsTransport::new(root.to_owned()).with_lock_path(root.join("lock"));
+        assert!(transport.ioctl_path.is_none());
+        let args = [1, 23, 45, 67, 89, u32::MAX];
+        let reply = transport.send_command(Mailbox::Mp1, 1, args, None).unwrap();
+        assert_eq!(reply.effective_status(), SmuStatus::Ok);
+        assert_eq!(reply.args, args);
+        assert_eq!(
+            fs::read(root.join("mp1_smu_cmd")).unwrap(),
+            1u32.to_le_bytes()
+        );
+    }
+
+    #[test]
+    fn only_a_missing_node_or_unknown_ioctl_allows_legacy_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ryzen_smu");
+        let transport =
+            SysfsTransport::new(dir.path().to_owned()).with_ioctl_path(Some(path.clone()));
+        let mut tx = RyzenSmuTransaction {
+            kind: TX_KIND_MP1,
+            selector: 0x19,
+            status: 0,
+            args: [1, 2, 3, 4, 5, 6],
+        };
+        assert!(transport
+            .try_ioctl_with(&mut tx, |_, _| panic!("missing device"))
+            .unwrap()
+            .is_none());
+        fs::write(&path, []).unwrap();
+        // A regular file returns ENOTTY for the real ioctl.
+        assert!(transport.try_ioctl(&mut tx).unwrap().is_none());
+        for errno in [
+            libc::EFAULT,
+            libc::EIO,
+            libc::EINTR,
+            libc::ENODEV,
+            libc::ENOENT,
+        ] {
+            // A failed copy back can follow a completed SMU write.
+            let result = transport.try_ioctl_with(&mut tx, |_, _| {
+                Err(std::io::Error::from_raw_os_error(errno))
+            });
+            assert!(
+                matches!(result, Err(Error::Io{source, ..}) if source.raw_os_error() == Some(errno))
+            );
+        }
+        assert!(transport
+            .try_ioctl_with(&mut tx, |tx, _| {
+                assert_eq!(tx.args, [1, 2, 3, 4, 5, 6]);
+                tx.status = SmuStatus::PciFailed as u32;
+                tx.args = [6, 5, 4, 3, 2, 1];
+                Ok(())
+            })
+            .unwrap()
+            .is_some());
+        let reply = tx.mailbox_response();
+        assert_eq!(reply.hw_status, None);
+        assert_eq!(reply.effective_status(), SmuStatus::PciFailed);
+        assert_eq!(reply.args, [6, 5, 4, 3, 2, 1]);
     }
 
     fn pm_error(kind: ErrorKind) -> Error {
