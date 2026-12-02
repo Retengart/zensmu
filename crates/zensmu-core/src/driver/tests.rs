@@ -65,10 +65,43 @@ fn cleanup_never_removes_candidates_installed_on_another_kernel() {
 #[test]
 fn driver_staging_directory_is_private() {
     use std::os::unix::fs::PermissionsExt;
-    let path = cmd::make_temp_dir("zensmu-test").unwrap();
+    use std::path::Path;
+
+    let preferred = std::env::temp_dir();
+    let parent =
+        cmd::select_temp_parent(&preferred, Path::new("/tmp"), unsafe { libc::geteuid() }).unwrap();
+    let staging = cmd::make_temp_dir("zensmu-test").unwrap();
+    let path = staging.path().to_owned();
     let mode = fs::metadata(&path).unwrap().permissions().mode();
-    fs::remove_dir(&path).unwrap();
+    drop(staging);
+    assert_eq!(path.parent(), Some(parent));
     assert_eq!(mode & 0o777, 0o700);
+    assert!(!path.exists());
+}
+
+#[test]
+fn temporary_parent_requires_trusted_ancestors_and_fallback() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let parent = fixture.path().join("parent with spaces");
+    let fallback = fixture.path().join("fallback");
+    let link = fixture.path().join("link");
+    let uid = unsafe { libc::geteuid() };
+    fs::create_dir(&parent).unwrap();
+    fs::create_dir(&fallback).unwrap();
+    symlink(fixture.path(), &link).unwrap();
+    assert_eq!(
+        cmd::select_temp_parent(&parent, &fallback, uid).unwrap(),
+        parent,
+    );
+    assert_eq!(
+        cmd::select_temp_parent(&link.join(parent.file_name().unwrap()), &fallback, uid).unwrap(),
+        fallback,
+    );
+    fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(cmd::select_temp_parent(&parent, &fallback, uid).is_err());
+    fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o1700)).unwrap();
 }
 
 #[test]
