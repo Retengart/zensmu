@@ -2,6 +2,12 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.8.0] - 2026-12-01
+- Added native atomic `/dev/ryzen_smu` ioctl (`RYZEN_SMU_TRANSACTION`) support in `SysfsTransport` for [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) `v0.3.0+`, with automatic fallback to `flock`-serialized sysfs on legacy `0.1.7`–`0.2.x` drivers.
+- Consolidated all DKMS lifecycle logic (build-before-replace, rollback, post-success pruning, DKMS 2.8/3.x parsing, UEFI Secure Boot preservation, and atomic staging of all `*.c`/`*.h` sources) into a single tested Rust engine exposed via `zensmu driver sync --hook` / `zensmu driver uninstall --hook`, replacing ~550 lines of duplicated shell scripts across Arch, DEB, RPM, and COPR package hooks.
+- Pinned bundled `ryzen_smu` DKMS sources to [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) `v0.3.0` via a single SHA-256-verified lockfile (`packaging/ryzen_smu.lock`), using `ryzen_smu`'s canonical Clang/LLVM-aware `Makefile` (`MAKE[0]="make TARGET=${kernelver}"`) and delegating standalone `ryzen-smu-dkms` `.deb`/`.rpm` packaging to `brauliobo/ryzen_smu` releases (#20, `ryzen_smu#2`).
+- Fixed fractional `pbo.scalar` comparison in `Profile::diff_against` to use `0.05` tolerance instead of integer rounding.
+
 ## [v0.7.8] - 2026-12-01
 - Hardened `--confirm-within` timed rollback: validate restorable baselines upfront before writing, refuse incomplete topology or non-readback targets cleanly, restore only affected settings with per-core `continue_on_error`, support low-TDP (5–9 W) APU Fast PPT recovery, and verify restored state via settled snapshots (#19).
 - Hardened `ryzen_smu` DKMS upgrades across `zensmu driver install` and Arch/DEB/RPM package hooks: build new candidates before replacing the active module, roll back to the previous DKMS version for the running kernel on activation failure, prune stale unused `zensmu`-managed versions only after activation succeeds (keeping versions installed on other kernels), parse both DKMS 2.8 and 3.x status formats, and retain freshly installed modules + autoload config under UEFI Secure Boot when `modprobe` awaits MOK enrollment (#19).
