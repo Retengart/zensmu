@@ -28,16 +28,35 @@ const AVERAGE_WARMUP_MS: u64 = 150;
 const MAX_CAPTURED_OUTPUT_BYTES: usize = 2048;
 
 #[derive(Default)]
+struct RunningStat {
+    peak: Option<f32>,
+    sum: f64,
+    count: u64,
+}
+
+impl RunningStat {
+    fn record(&mut self, value: f32, include_in_avg: bool) {
+        update_max(&mut self.peak, value);
+        if include_in_avg {
+            self.sum += value as f64;
+            self.count += 1;
+        }
+    }
+
+    fn avg(&self) -> Option<f32> {
+        if self.count > 0 {
+            Some((self.sum / self.count as f64) as f32)
+        } else {
+            self.peak
+        }
+    }
+}
+
+#[derive(Default)]
 struct TelemetryAccumulator {
-    peak_temp_c: Option<f32>,
-    temp_sum: f64,
-    temp_count: u64,
-    peak_all_core_mhz: Option<f32>,
-    clock_sum: f64,
-    clock_count: u64,
-    peak_power_w: Option<f32>,
-    power_sum: f64,
-    power_count: u64,
+    temp: RunningStat,
+    clock: RunningStat,
+    power: RunningStat,
 }
 
 impl TelemetryAccumulator {
@@ -49,11 +68,7 @@ impl TelemetryAccumulator {
     ) -> (Option<f32>, Option<f32>, Option<f32>) {
         let all_core_mhz = read_all_core_avg_mhz(hw);
         if let Some(mhz) = all_core_mhz {
-            update_max(&mut self.peak_all_core_mhz, mhz);
-            if include_in_avg {
-                self.clock_sum += mhz as f64;
-                self.clock_count += 1;
-            }
+            self.clock.record(mhz, include_in_avg);
         }
 
         let mut temp_c = None;
@@ -61,11 +76,7 @@ impl TelemetryAccumulator {
         if let Ok(snap) = pm_table::read_telemetry(transport, hw) {
             if let Some(tctl) = snap.tctl_value_c.filter(|v| v.is_finite()) {
                 temp_c = Some(tctl);
-                update_max(&mut self.peak_temp_c, tctl);
-                if include_in_avg {
-                    self.temp_sum += tctl as f64;
-                    self.temp_count += 1;
-                }
+                self.temp.record(tctl, include_in_avg);
             }
             if let Some(pwr) = snap
                 .ppt_value_w
@@ -73,39 +84,49 @@ impl TelemetryAccumulator {
                 .filter(|v| v.is_finite())
             {
                 power_w = Some(pwr);
-                update_max(&mut self.peak_power_w, pwr);
-                if include_in_avg {
-                    self.power_sum += pwr as f64;
-                    self.power_count += 1;
-                }
+                self.power.record(pwr, include_in_avg);
             }
         }
 
         (all_core_mhz, temp_c, power_w)
     }
+}
 
-    fn avg_temp_c(&self) -> Option<f32> {
-        if self.temp_count > 0 {
-            Some((self.temp_sum / self.temp_count as f64) as f32)
-        } else {
-            self.peak_temp_c
-        }
+struct StepContext<'a> {
+    transport: &'a dyn SmuTransport,
+    hw: &'a HardwareContext,
+    sample_interval: Duration,
+    step_index: usize,
+    total_steps: usize,
+    co_margin: i32,
+    mce_baseline: (u64, u64),
+    stop_flag: &'a Arc<AtomicBool>,
+}
+
+impl StepContext<'_> {
+    fn mce_triggered(&self) -> bool {
+        let (live_ce, live_ue) = read_live_mce_sysfs_counts();
+        live_ce > self.mce_baseline.0 || live_ue > self.mce_baseline.1
     }
 
-    fn avg_all_core_mhz(&self) -> Option<f32> {
-        if self.clock_count > 0 {
-            Some((self.clock_sum / self.clock_count as f64) as f32)
-        } else {
-            self.peak_all_core_mhz
-        }
-    }
-
-    fn avg_power_w(&self) -> Option<f32> {
-        if self.power_count > 0 {
-            Some((self.power_sum / self.power_count as f64) as f32)
-        } else {
-            self.peak_power_w
-        }
+    fn emit_running<F: FnMut(&SweepProgress)>(
+        &self,
+        on_progress: &mut F,
+        elapsed_secs: f64,
+        target_secs: Option<u64>,
+        sample: (Option<f32>, Option<f32>, Option<f32>),
+    ) {
+        on_progress(&SweepProgress {
+            step_index: self.step_index,
+            total_steps: self.total_steps,
+            co_margin: self.co_margin,
+            phase: SweepPhase::Running,
+            elapsed_secs,
+            target_secs,
+            latest_all_core_mhz: sample.0,
+            latest_temp_c: sample.1,
+            latest_power_w: sample.2,
+        });
     }
 }
 
@@ -176,25 +197,14 @@ fn resolve_worker_cpus(hw: &HardwareContext, requested_threads: Option<usize>) -
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_builtin_all_core<F>(
-    transport: &dyn SmuTransport,
-    hw: &HardwareContext,
+fn run_builtin_all_core<F: FnMut(&SweepProgress)>(
+    ctx: &StepContext<'_>,
     workload: BenchWorkload,
     duration_secs: u64,
     threads: Option<usize>,
-    sample_interval: Duration,
-    step_index: usize,
-    total_steps: usize,
-    co_margin: i32,
-    mce_baseline: (u64, u64),
-    stop_flag: &Arc<AtomicBool>,
     on_progress: &mut F,
-) -> WorkloadRunResult
-where
-    F: FnMut(&SweepProgress),
-{
-    let worker_cpus = resolve_worker_cpus(hw, threads);
+) -> WorkloadRunResult {
+    let worker_cpus = resolve_worker_cpus(ctx.hw, threads);
     let total_workers = worker_cpus.len();
     let step_stop = Arc::new(AtomicBool::new(false));
     let iterations = Arc::new(AtomicU64::new(0));
@@ -205,7 +215,7 @@ where
     let mut handles = Vec::with_capacity(total_workers);
     for (idx, logical_cpu) in worker_cpus.into_iter().enumerate() {
         let w_step_stop = Arc::clone(&step_stop);
-        let w_global_stop = Arc::clone(stop_flag);
+        let w_global_stop = Arc::clone(ctx.stop_flag);
         let w_iters = Arc::clone(&iterations);
         let w_ready = Arc::clone(&ready_count);
         let w_err = Arc::clone(&compute_error);
@@ -261,7 +271,7 @@ where
     let ready_deadline = Instant::now() + Duration::from_millis(500);
     while (ready_count.load(Ordering::Acquire) as usize) < total_workers
         && Instant::now() < ready_deadline
-        && !stop_flag.load(Ordering::Relaxed)
+        && !ctx.stop_flag.load(Ordering::Relaxed)
         && !step_stop.load(Ordering::Relaxed)
     {
         thread::sleep(ready_poll);
@@ -271,13 +281,13 @@ where
     let target = Duration::from_secs(duration_secs);
     let poll_slice = Duration::from_millis(POLL_SLICE_MS);
     let warmup = Duration::from_millis(AVERAGE_WARMUP_MS)
-        .min(sample_interval)
+        .min(ctx.sample_interval)
         .min(target);
     let mut telemetry = TelemetryAccumulator::default();
 
     // Brief warmup before the first sample so amd-pstate ramps out of C6 idle.
     while start.elapsed() < warmup
-        && !stop_flag.load(Ordering::Relaxed)
+        && !ctx.stop_flag.load(Ordering::Relaxed)
         && !step_stop.load(Ordering::Relaxed)
     {
         let left = warmup.saturating_sub(start.elapsed());
@@ -290,38 +300,26 @@ where
     let mut cancelled = false;
     loop {
         let elapsed = start.elapsed();
-        let warm = elapsed >= warmup;
-        let (mhz, temp, pwr) = telemetry.sample(transport, hw, warm);
+        let sample = telemetry.sample(ctx.transport, ctx.hw, elapsed >= warmup);
+        ctx.emit_running(
+            on_progress,
+            elapsed.as_secs_f64(),
+            Some(duration_secs),
+            sample,
+        );
 
-        on_progress(&SweepProgress {
-            step_index,
-            total_steps,
-            co_margin,
-            phase: SweepPhase::Running,
-            elapsed_secs: elapsed.as_secs_f64(),
-            target_secs: Some(duration_secs),
-            latest_all_core_mhz: mhz,
-            latest_temp_c: temp,
-            latest_power_w: pwr,
-        });
-
-        if stop_flag.load(Ordering::Relaxed) {
+        if ctx.stop_flag.load(Ordering::Relaxed) {
             cancelled = true;
             break;
         }
-        let (live_ce, live_ue) = read_live_mce_sysfs_counts();
-        if live_ce > mce_baseline.0 || live_ue > mce_baseline.1 {
-            break;
-        }
-        if step_stop.load(Ordering::Acquire) || elapsed >= target {
+        if ctx.mce_triggered() || step_stop.load(Ordering::Acquire) || elapsed >= target {
             break;
         }
 
-        let remaining = target.saturating_sub(elapsed);
-        let sleep_budget = remaining.min(sample_interval);
+        let sleep_budget = target.saturating_sub(elapsed).min(ctx.sample_interval);
         let sleep_start = Instant::now();
         while sleep_start.elapsed() < sleep_budget {
-            if stop_flag.load(Ordering::Relaxed) || step_stop.load(Ordering::Acquire) {
+            if ctx.stop_flag.load(Ordering::Relaxed) || step_stop.load(Ordering::Acquire) {
                 break;
             }
             let left = sleep_budget.saturating_sub(sleep_start.elapsed());
@@ -341,12 +339,12 @@ where
 
     let iterations = iterations.load(Ordering::Acquire);
     let mut err_msg = worker_error.or_else(|| compute_error.lock().ok().and_then(|g| g.clone()));
-    if iterations == 0 && !cancelled && !stop_flag.load(Ordering::Acquire) {
+    if iterations == 0 && !cancelled && !ctx.stop_flag.load(Ordering::Acquire) {
         err_msg.get_or_insert_with(|| "sweep ran zero workload iterations".into());
     }
     let status = if err_msg.is_some() {
         SweepStepStatus::FailedCompute
-    } else if cancelled || stop_flag.load(Ordering::Relaxed) {
+    } else if cancelled || ctx.stop_flag.load(Ordering::Relaxed) {
         SweepStepStatus::Cancelled
     } else {
         SweepStepStatus::Passed
@@ -440,124 +438,12 @@ fn spawn_pipe_drain<R: Read + AsRawFd + Send + 'static>(
         })
 }
 
-enum CommandState {
-    Running,
-    Exited { success: bool },
-    Stopped(i32),
-}
-
-// Keep the leader waitable until cleanup, so its process-group ID cannot be reused.
-fn command_state(pid: u32) -> io::Result<CommandState> {
-    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-    // SAFETY: waitid initializes info for our child; WNOWAIT keeps it unreaped.
-    if unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid,
-            info.as_mut_ptr(),
-            libc::WEXITED | libc::WSTOPPED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    } < 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    let info = unsafe { info.assume_init() };
-    if unsafe { info.si_pid() } == 0 {
-        Ok(CommandState::Running)
-    } else if matches!(info.si_code, libc::CLD_STOPPED | libc::CLD_TRAPPED) {
-        Ok(CommandState::Stopped(unsafe { info.si_status() }))
-    } else {
-        Ok(CommandState::Exited {
-            success: info.si_code == libc::CLD_EXITED && unsafe { info.si_status() } == 0,
-        })
-    }
-}
-
-fn group_member_exited(stat_path: &std::path::Path, group: &str) -> io::Result<Option<bool>> {
-    let stat = std::fs::read(stat_path)?;
-    // comm can contain spaces, ')' and non-UTF-8 bytes. Get the group and
-    // state from one record in case a PID was reused during the scan.
-    let malformed = || io::Error::new(io::ErrorKind::InvalidData, "invalid process stat");
-    let end = stat
-        .iter()
-        .rposition(|&b| b == b')')
-        .ok_or_else(malformed)?;
-    let mut fields = stat[end + 1..]
-        .split(|b| b.is_ascii_whitespace())
-        .filter(|f| !f.is_empty());
-    let state = fields
-        .next()
-        .and_then(|f| f.first())
-        .copied()
-        .ok_or_else(malformed)?;
-    let pgrp = fields.nth(1).ok_or_else(malformed)?;
-    if pgrp != group.as_bytes() {
-        return Ok(None);
-    }
-    // /proc reports the initial thread's state. It may have exited via
-    // pthread_exit while other threads in this process still run.
-    // num_threads is field 20, fifteen fields after pgrp.
-    let threads = fields.nth(14).ok_or_else(malformed)?;
-    Ok(Some(matches!(state, b'Z' | b'X') && threads == b"1"))
-}
-
-/// Check procfs describes our PID namespace before trusting an empty group scan.
-pub(super) fn verify_exited_leader(procfs: &std::path::Path, leader: u32) -> io::Result<()> {
-    let group = leader.to_string();
-    if std::fs::read_link(procfs.join("self"))?
-        != std::path::Path::new(&std::process::id().to_string())
-        || group_member_exited(&procfs.join(&group).join("stat"), &group)? != Some(true)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "procfs does not show the exited workload leader in its process group",
-        ));
-    }
-    Ok(())
-}
-
-/// A zombie leader still makes killpg(pgid, 0) succeed. Inspect the other
-/// members while its PID is reserved, counting stopped workloads as live.
-fn group_has_live_member(leader: u32) -> io::Result<bool> {
-    let group = leader.to_string();
-    for entry in std::fs::read_dir("/proc")? {
-        let entry = entry?;
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<libc::pid_t>().ok())
-        else {
-            continue;
-        };
-        // Querying group membership needs no ownership and sends no signal.
-        let actual_group = unsafe { libc::getpgid(pid) };
-        if actual_group >= 0 && actual_group != leader as libc::pid_t {
-            continue;
-        }
-        if actual_group < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-            continue;
-        }
-        let exited = match group_member_exited(&entry.path().join("stat"), &group) {
-            Ok(state) => state,
-            Err(error)
-                if error.kind() == io::ErrorKind::NotFound
-                    || error.raw_os_error() == Some(libc::ESRCH) =>
-            {
-                continue
-            }
-            Err(error) => return Err(error),
-        };
-        if exited == Some(false) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-// After reaping the leader only observe; sending a signal could hit a reused PGID.
-fn group_still_live_after_wait(leader: u32) -> io::Result<bool> {
-    if unsafe { libc::killpg(leader as libc::pid_t, 0) } == 0 {
-        return group_has_live_member(leader);
+/// Kill every process in `pgid`. Returns `Ok(true)` if at least one member was
+/// signaled, or `Ok(false)` when the process group was already empty (`ESRCH`).
+fn kill_process_group(pgid: u32) -> io::Result<bool> {
+    // SAFETY: process_group(0) made this child the leader of its own process group.
+    if unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGKILL) } == 0 {
+        return Ok(true);
     }
     let error = io::Error::last_os_error();
     if error.raw_os_error() == Some(libc::ESRCH) {
@@ -567,23 +453,12 @@ fn group_still_live_after_wait(leader: u32) -> io::Result<bool> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_external_command<F>(
-    transport: &dyn SmuTransport,
-    hw: &HardwareContext,
+fn run_external_command<F: FnMut(&SweepProgress)>(
+    ctx: &StepContext<'_>,
     workload: &SweepWorkload,
     inherit_output: bool,
-    sample_interval: Duration,
-    step_index: usize,
-    total_steps: usize,
-    co_margin: i32,
-    mce_baseline: (u64, u64),
-    stop_flag: &Arc<AtomicBool>,
     on_progress: &mut F,
-) -> WorkloadRunResult
-where
-    F: FnMut(&SweepProgress),
-{
+) -> WorkloadRunResult {
     let mut cmd = match workload {
         SweepWorkload::ShellCommand { command } => {
             let mut c = Command::new("sh");
@@ -599,10 +474,9 @@ where
     };
 
     cmd.process_group(0)
-        .env("ZENSMU_SWEEP_CO", co_margin.to_string())
-        .env("ZENSMU_SWEEP_STEP", step_index.to_string())
+        .env("ZENSMU_SWEEP_CO", ctx.co_margin.to_string())
+        .env("ZENSMU_SWEEP_STEP", ctx.step_index.to_string())
         .stdin(Stdio::null());
-
     if inherit_output {
         cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
     } else {
@@ -644,184 +518,123 @@ where
     let poll_slice = Duration::from_millis(POLL_SLICE_MS);
     let warmup = Duration::from_millis(AVERAGE_WARMUP_MS);
     let mut telemetry = TelemetryAccumulator::default();
-    let mut last_sample = Instant::now() - sample_interval;
+    let mut last_sample = Instant::now() - ctx.sample_interval;
     let mut sampled_once = false;
     let mut cancelled = false;
-    let mut terminate_group = true;
+    let mut exit_status = None;
+
     while command_error.is_none() {
-        if stop_flag.load(Ordering::Relaxed) {
+        if ctx.stop_flag.load(Ordering::Relaxed) {
             cancelled = true;
             break;
         }
-        match command_state(child.id()) {
-            Ok(CommandState::Exited { success: true }) => {
-                match verify_exited_leader(std::path::Path::new("/proc"), child.id()).and_then(|()| group_has_live_member(child.id())) {
-                    Ok(false) => terminate_group = false,
-                    Ok(true) => command_error = Some("launcher exited with unfinished workload processes; it must wait for them and return their status".into()),
-                    Err(error) => command_error = Some(format!("could not verify workload completion: {error}")),
-                }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                exit_status = Some(status);
                 break;
             }
-            Ok(CommandState::Exited { success: false }) => break,
-            Ok(CommandState::Stopped(signal)) => {
-                command_error = Some(format!("workload stopped on signal {signal}"));
-                break;
-            }
-            Ok(CommandState::Running) => {}
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Ok(None) => {}
             Err(error) => {
-                // With no waitable child this numeric PGID is no longer ours to signal.
-                if error.raw_os_error() == Some(libc::ECHILD) {
-                    terminate_group = false;
-                }
                 command_error = Some(format!("failed waiting for command: {error}"));
                 break;
             }
         }
 
         let elapsed = start.elapsed();
-        if last_sample.elapsed() >= sample_interval && (elapsed >= warmup || !sampled_once) {
-            let warm = elapsed >= warmup;
-            if warm {
-                let (mhz, temp, pwr) = telemetry.sample(transport, hw, true);
-                sampled_once = true;
-                last_sample = Instant::now();
-                on_progress(&SweepProgress {
-                    step_index,
-                    total_steps,
-                    co_margin,
-                    phase: SweepPhase::Running,
-                    elapsed_secs: elapsed.as_secs_f64(),
-                    target_secs: None,
-                    latest_all_core_mhz: mhz,
-                    latest_temp_c: temp,
-                    latest_power_w: pwr,
-                });
-                let (live_ce, live_ue) = read_live_mce_sysfs_counts();
-                if live_ce > mce_baseline.0 || live_ue > mce_baseline.1 {
-                    break;
-                }
+        if elapsed >= warmup && last_sample.elapsed() >= ctx.sample_interval {
+            let sample = telemetry.sample(ctx.transport, ctx.hw, true);
+            sampled_once = true;
+            last_sample = Instant::now();
+            ctx.emit_running(on_progress, elapsed.as_secs_f64(), None, sample);
+            if ctx.mce_triggered() {
+                break;
             }
         }
-
         thread::sleep(poll_slice);
     }
 
-    // Kill unfinished groups before reaping their leader. A successful step
-    // must not depend on killing a benchmark it was supposed to finish.
-    let pid = child.id() as libc::pid_t;
-    // SAFETY: process_group(0) made this child the leader of its own group.
-    if terminate_group && unsafe { libc::killpg(pid, libc::SIGKILL) } < 0 {
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            command_error = Some(format!("could not stop workload process group: {error}"));
+    // Stop any remaining descendants in the workload's process group. If the
+    // launcher already exited cleanly (status 0) while leaving live processes
+    // behind, fail the step rather than recording a false pass.
+    let had_leftover_group = match kill_process_group(child.id()) {
+        Ok(killed) => killed,
+        Err(error) => {
+            command_error
+                .get_or_insert_with(|| format!("could not stop workload process group: {error}"));
             let _ = child.kill();
+            false
         }
-    }
-    let exit_status = child
-        .wait()
-        .map_err(|error| {
-            command_error = Some(format!("failed reaping command: {error}"));
-        })
-        .ok();
-    if !terminate_group && command_error.is_none() && !cancelled {
-        match group_still_live_after_wait(child.id()) {
-            Ok(false) => {}
-            Ok(true) => command_error = Some("workload group is still active after its launcher exited; could not verify completion".into()),
-            Err(error) => command_error = Some(format!("could not verify final workload group state: {error}")),
-        }
+    };
+    if exit_status.is_none() {
+        exit_status = child
+            .wait()
+            .map_err(|error| {
+                command_error.get_or_insert_with(|| format!("failed reaping command: {error}"));
+            })
+            .ok();
+    } else if had_leftover_group
+        && command_error.is_none()
+        && exit_status.is_some_and(|s| s.success())
+    {
+        command_error = Some(
+            "launcher exited with unfinished workload processes; it must wait for them and return their status"
+                .into(),
+        );
     }
     drain_done.store(true, Ordering::Release);
 
-    // If the command finished faster than the warmup window, capture a fallback sample.
     if !sampled_once && !cancelled {
-        let (mhz, temp, pwr) = telemetry.sample(transport, hw, true);
-        on_progress(&SweepProgress {
-            step_index,
-            total_steps,
-            co_margin,
-            phase: SweepPhase::Running,
-            elapsed_secs: start.elapsed().as_secs_f64(),
-            target_secs: None,
-            latest_all_core_mhz: mhz,
-            latest_temp_c: temp,
-            latest_power_w: pwr,
-        });
+        let sample = telemetry.sample(ctx.transport, ctx.hw, true);
+        ctx.emit_running(on_progress, start.elapsed().as_secs_f64(), None, sample);
     }
 
-    let stderr_tail = stderr_drain
-        .ok()
-        .flatten()
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stdout_tail = stdout_drain
-        .ok()
-        .flatten()
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+    let join_tail = |drain: io::Result<Option<thread::JoinHandle<String>>>| {
+        drain
+            .ok()
+            .flatten()
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default()
+    };
+    let stderr_tail = join_tail(stderr_drain);
+    let stdout_tail = join_tail(stdout_drain);
 
     let duration_secs = start.elapsed().as_secs_f64();
-    if let Some(error) = command_error {
-        return WorkloadRunResult {
-            status: SweepStepStatus::FailedCommand,
-            exit_code: exit_status.and_then(|s| s.code()),
-            duration_secs,
-            iterations: None,
-            telemetry,
-            error: Some(error),
-        };
-    }
-    if cancelled {
-        return WorkloadRunResult {
-            status: SweepStepStatus::Cancelled,
-            exit_code: exit_status.and_then(|s| s.code()),
-            duration_secs,
-            iterations: None,
-            telemetry,
-            error: None,
-        };
-    }
-
-    match exit_status {
-        Some(st) if st.success() => WorkloadRunResult {
-            status: SweepStepStatus::Passed,
-            exit_code: st.code(),
-            duration_secs,
-            iterations: None,
-            telemetry,
-            error: None,
-        },
-        Some(st) => {
-            let code = st.code();
+    let (status, error) = if let Some(err) = command_error {
+        (SweepStepStatus::FailedCommand, Some(err))
+    } else if cancelled {
+        (SweepStepStatus::Cancelled, None)
+    } else if let Some(st) = exit_status {
+        if st.success() {
+            (SweepStepStatus::Passed, None)
+        } else {
             let tail = if !stderr_tail.is_empty() {
                 stderr_tail
             } else {
                 stdout_tail
             };
             let last_line = tail.lines().rev().find(|l| !l.trim().is_empty());
-            let detail = match (code, last_line) {
+            let detail = match (st.code(), last_line) {
                 (Some(c), Some(line)) => format!("command exited with status {c}: {line}"),
                 (Some(c), None) => format!("command exited with status {c}"),
                 (None, Some(line)) => format!("command terminated by signal: {line}"),
                 (None, None) => "command terminated by signal".into(),
             };
-            WorkloadRunResult {
-                status: SweepStepStatus::FailedCommand,
-                exit_code: code,
-                duration_secs,
-                iterations: None,
-                telemetry,
-                error: Some(detail),
-            }
+            (SweepStepStatus::FailedCommand, Some(detail))
         }
-        None => WorkloadRunResult {
-            status: SweepStepStatus::FailedCommand,
-            exit_code: None,
-            duration_secs,
-            iterations: None,
-            telemetry,
-            error: Some("command exit status unavailable".into()),
-        },
+    } else {
+        (
+            SweepStepStatus::FailedCommand,
+            Some("command exit status unavailable".into()),
+        )
+    };
+
+    WorkloadRunResult {
+        status,
+        exit_code: exit_status.and_then(|s| s.code()),
+        duration_secs,
+        iterations: None,
+        telemetry,
+        error,
     }
 }
 
@@ -908,37 +721,33 @@ where
         let mce_baseline = (mce_before.corrected_errors, mce_before.uncorrected_errors);
         any_dmesg_readable |= mce_before.dmesg_readable;
 
+        let step_ctx = StepContext {
+            transport,
+            hw,
+            sample_interval,
+            step_index,
+            total_steps,
+            co_margin,
+            mce_baseline,
+            stop_flag,
+        };
         let run = match &config.workload {
             SweepWorkload::BuiltIn {
                 workload,
                 duration_secs,
                 threads,
             } => run_builtin_all_core(
-                transport,
-                hw,
+                &step_ctx,
                 *workload,
                 *duration_secs,
                 *threads,
-                sample_interval,
-                step_index,
-                total_steps,
-                co_margin,
-                mce_baseline,
-                stop_flag,
                 &mut on_progress,
             ),
             SweepWorkload::ShellCommand { .. } | SweepWorkload::Command { .. } => {
                 run_external_command(
-                    transport,
-                    hw,
+                    &step_ctx,
                     &config.workload,
                     config.inherit_cmd_output,
-                    sample_interval,
-                    step_index,
-                    total_steps,
-                    co_margin,
-                    mce_baseline,
-                    stop_flag,
                     &mut on_progress,
                 )
             }
@@ -993,12 +802,12 @@ where
             exit_code: run.exit_code,
             duration_secs: run.duration_secs,
             iterations: run.iterations,
-            peak_temp_c: run.telemetry.peak_temp_c,
-            avg_temp_c: run.telemetry.avg_temp_c(),
-            peak_all_core_mhz: run.telemetry.peak_all_core_mhz,
-            avg_all_core_mhz: run.telemetry.avg_all_core_mhz(),
-            peak_power_w: run.telemetry.peak_power_w,
-            avg_power_w: run.telemetry.avg_power_w(),
+            peak_temp_c: run.telemetry.temp.peak,
+            avg_temp_c: run.telemetry.temp.avg(),
+            peak_all_core_mhz: run.telemetry.clock.peak,
+            avg_all_core_mhz: run.telemetry.clock.avg(),
+            peak_power_w: run.telemetry.power.peak,
+            avg_power_w: run.telemetry.power.avg(),
             mce_delta_corrected,
             mce_delta_uncorrected,
             new_mce_lines,

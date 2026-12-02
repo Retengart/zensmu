@@ -105,26 +105,46 @@ impl Default for TuiBenchState {
     }
 }
 
+fn sweep_recovery_error(report: &SweepReport) -> String {
+    report
+        .restored_state
+        .clone()
+        .unwrap_or_else(|| "Sweep recovery failed".into())
+}
+
 impl TuiBenchState {
+    fn begin_run(
+        &mut self,
+        worker: thread::JoinHandle<()>,
+        stop_flag: Arc<AtomicBool>,
+        rx: Receiver<TuiBenchMsg>,
+    ) {
+        self.worker = Some(worker);
+        self.running = true;
+        self.error = None;
+        self.stop_flag = stop_flag;
+        self.rx = Some(rx);
+    }
+
+    fn finish_run(&mut self, error: Option<String>) {
+        self.running = false;
+        self.core_progress = None;
+        self.sweep_progress = None;
+        self.rx = None;
+        self.error = error;
+    }
+
     fn record_sweep_exit(&mut self, event: &TuiBenchMsg) {
+        if self.pending_rollback.is_some() {
+            return;
+        }
         match event {
-            TuiBenchMsg::SweepRecoveryFailed(report, rollback)
-                if self.pending_rollback.is_none() =>
-            {
+            TuiBenchMsg::SweepRecoveryFailed(report, rollback) => {
                 self.pending_rollback = Some(rollback.clone());
-                self.sweep_exit_error = Some(
-                    report
-                        .restored_state
-                        .clone()
-                        .unwrap_or_else(|| "Sweep recovery failed".into()),
-                );
+                self.sweep_exit_error = Some(sweep_recovery_error(report));
             }
-            TuiBenchMsg::SweepFinished(Err(error)) if self.pending_rollback.is_none() => {
-                self.sweep_exit_error = Some(error.clone())
-            }
-            TuiBenchMsg::SweepFinished(Ok(_)) if self.pending_rollback.is_none() => {
-                self.sweep_exit_error = None
-            }
+            TuiBenchMsg::SweepFinished(Err(error)) => self.sweep_exit_error = Some(error.clone()),
+            TuiBenchMsg::SweepFinished(Ok(_)) => self.sweep_exit_error = None,
             _ => {}
         }
     }
@@ -345,13 +365,9 @@ impl App {
 
         match spawned {
             Ok(worker) => {
-                self.bench.worker = Some(worker);
-                self.bench.running = true;
+                self.bench.begin_run(worker, stop_flag, rx);
                 self.bench.core_progress = None;
                 self.bench.core_report = None;
-                self.bench.error = None;
-                self.bench.stop_flag = stop_flag;
-                self.bench.rx = Some(rx);
                 self.set_flash_kind(
                     format!(
                         "Started unprivileged Core-Cycler ({}, {}s/core, {} pass(es))",
@@ -502,13 +518,9 @@ impl App {
 
         match spawned {
             Ok(worker) => {
-                self.bench.worker = Some(worker);
-                self.bench.running = true;
+                self.bench.begin_run(worker, stop_flag, rx);
                 self.bench.sweep_progress = None;
                 self.bench.sweep_report = None;
-                self.bench.error = None;
-                self.bench.stop_flag = stop_flag;
-                self.bench.rx = Some(rx);
                 self.set_flash_kind(
                     "Started fail-fast undervolt sweep (press 's' or Esc to stop)",
                     FlashKind::Info,
@@ -578,10 +590,7 @@ impl App {
                     self.bench.core_progress = Some(p);
                 }
                 TuiBenchMsg::CoreFinished(Ok(report)) => {
-                    self.bench.running = false;
-                    self.bench.core_progress = None;
-                    self.bench.rx = None;
-                    self.bench.error = None;
+                    self.bench.finish_run(None);
                     let (kind, msg) = if report.cancelled {
                         (
                             FlashKind::Warn,
@@ -611,20 +620,14 @@ impl App {
                     self.set_flash_kind(msg, kind);
                 }
                 TuiBenchMsg::CoreFinished(Err(err)) => {
-                    self.bench.running = false;
-                    self.bench.core_progress = None;
-                    self.bench.rx = None;
-                    self.bench.error = Some(err.clone());
+                    self.bench.finish_run(Some(err.clone()));
                     self.set_flash_kind(format!("Core-Cycler error: {err}"), FlashKind::Error);
                 }
                 TuiBenchMsg::SweepProgress(p) => {
                     self.bench.sweep_progress = Some(p);
                 }
                 TuiBenchMsg::SweepFinished(Ok(report)) => {
-                    self.bench.running = false;
-                    self.bench.sweep_progress = None;
-                    self.bench.rx = None;
-                    self.bench.error = None;
+                    self.bench.finish_run(None);
                     refresh_after_sweep = true;
                     let (kind, msg) = if report.cancelled {
                         (
@@ -659,23 +662,14 @@ impl App {
                     self.set_flash_kind(msg, kind);
                 }
                 TuiBenchMsg::SweepRecoveryFailed(report, _) => {
-                    let error = report
-                        .restored_state
-                        .clone()
-                        .unwrap_or_else(|| "Sweep recovery failed".into());
-                    self.bench.running = false;
-                    self.bench.sweep_progress = None;
-                    self.bench.rx = None;
-                    self.bench.error = Some(error.clone());
+                    let error = sweep_recovery_error(&report);
+                    self.bench.finish_run(Some(error.clone()));
                     self.bench.sweep_report = Some(report);
                     refresh_after_sweep = true;
                     self.set_flash_kind(error, FlashKind::Error);
                 }
                 TuiBenchMsg::SweepFinished(Err(err)) => {
-                    self.bench.running = false;
-                    self.bench.sweep_progress = None;
-                    self.bench.rx = None;
-                    self.bench.error = Some(err.clone());
+                    self.bench.finish_run(Some(err.clone()));
                     refresh_after_sweep = true;
                     self.set_flash_kind(format!("Sweep error: {err}"), FlashKind::Error);
                 }
@@ -683,12 +677,8 @@ impl App {
         }
 
         if disconnected && self.bench.running {
-            self.bench.running = false;
-            self.bench.core_progress = None;
-            self.bench.sweep_progress = None;
-            self.bench.rx = None;
             let msg = "Background test worker exited unexpectedly".to_string();
-            self.bench.error = Some(msg.clone());
+            self.bench.finish_run(Some(msg.clone()));
             self.set_flash_kind(msg, FlashKind::Error);
         }
 

@@ -74,25 +74,16 @@ pub fn read_persist_status(
         match Profile::load(&paths.active_profile) {
             Ok(prof) => {
                 active_profile_codename = Some(prof.target.codename);
-                if let (Some(cn), Some(cores)) = (host_codename, host_physical_cores) {
-                    match prof.validate_for(cn, cores, true) {
-                        Ok(()) => active_profile_valid = Some(true),
-                        Err(e) => {
-                            active_profile_valid = Some(false);
-                            active_profile_error = Some(e.to_string());
-                        }
-                    }
-                } else {
-                    match prof.validate_for(
-                        prof.target.codename,
-                        prof.target.physical_cores.unwrap_or(usize::MAX),
-                        true,
-                    ) {
-                        Ok(()) => active_profile_valid = None,
-                        Err(error) => {
-                            active_profile_valid = Some(false);
-                            active_profile_error = Some(error.to_string());
-                        }
+                let live_hw = host_codename.zip(host_physical_cores);
+                let (cn, cores) = live_hw.unwrap_or((
+                    prof.target.codename,
+                    prof.target.physical_cores.unwrap_or(usize::MAX),
+                ));
+                match prof.validate_for(cn, cores, true) {
+                    Ok(()) => active_profile_valid = live_hw.map(|_| true),
+                    Err(e) => {
+                        active_profile_valid = Some(false);
+                        active_profile_error = Some(e.to_string());
                     }
                 }
             }
@@ -130,11 +121,8 @@ pub fn read_persist_status(
     }
 }
 
-fn query_systemd_enabled(service: &str) -> (bool, String) {
-    match Command::new("systemctl")
-        .args(["is-enabled", service])
-        .output()
-    {
+fn run_systemctl_query(args: &[&str], ok_fallback: &str, err_fallback: &str) -> (bool, String) {
+    match Command::new("systemctl").args(args).output() {
         Ok(out) => {
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -143,15 +131,19 @@ fn query_systemd_enabled(service: &str) -> (bool, String) {
             } else if !stderr.is_empty() {
                 stderr
             } else if out.status.success() {
-                "enabled".to_string()
+                ok_fallback.to_string()
             } else {
-                "disabled".to_string()
+                err_fallback.to_string()
             };
-            let enabled = out.status.success() && state == "enabled";
-            (enabled, state)
+            (out.status.success(), state)
         }
         Err(_) => (false, "systemctl-unavailable".to_string()),
     }
+}
+
+fn query_systemd_enabled(service: &str) -> (bool, String) {
+    let (ok, state) = run_systemctl_query(&["is-enabled", service], "enabled", "disabled");
+    (ok && state == "enabled", state)
 }
 
 /// Ensure `/etc/modules-load.d/ryzen_smu.conf` contains `ryzen_smu` (idempotent, atomic).
@@ -313,26 +305,7 @@ fn user_unit_candidate_paths(service_name: &str) -> Vec<PathBuf> {
 }
 
 fn query_user_systemctl(service_name: &str, subcommand: &str) -> (bool, String) {
-    match Command::new("systemctl")
-        .args(["--user", subcommand, service_name])
-        .output()
-    {
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let state = if !stdout.is_empty() {
-                stdout
-            } else if !stderr.is_empty() {
-                stderr
-            } else if out.status.success() {
-                "ok".to_string()
-            } else {
-                "unknown".to_string()
-            };
-            (out.status.success(), state)
-        }
-        Err(_) => (false, "systemctl-unavailable".to_string()),
-    }
+    run_systemctl_query(&["--user", subcommand, service_name], "ok", "unknown")
 }
 
 fn is_installed_unit_file_state(state: &str) -> bool {

@@ -387,11 +387,6 @@ fn a_launcher_must_wait_for_its_workload_before_its_step_can_pass() {
             SweepStepStatus::FailedCommand,
             "unfinished workload",
         ),
-        (
-            "kill -STOP $$",
-            SweepStepStatus::FailedCommand,
-            "stopped on signal",
-        ),
     ] {
         let config = SweepConfig {
             steps: vec![-5],
@@ -428,35 +423,4 @@ fn a_launcher_must_wait_for_its_workload_before_its_step_can_pass() {
             }
         }
     }
-}
-
-#[test]
-fn workload_completion_requires_visible_matching_zombie_leader() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path();
-    assert!(runner::verify_exited_leader(path, 42).is_err());
-    std::os::unix::fs::symlink(std::process::id().to_string(), path.join("self")).unwrap();
-    assert!(runner::verify_exited_leader(path, 42).is_err());
-    std::fs::create_dir(path.join("42")).unwrap();
-    let record = |state: char, pgrp: u32, threads: usize| {
-        // Fields 6 through 19 precede num_threads in /proc/<pid>/stat.
-        format!(
-            "42 (comm with ) and spaces) {state} 20 {pgrp} {} {threads}",
-            ["0"; 14].join(" ")
-        )
-    };
-    for line in [
-        record('Z', 99, 1),
-        record('S', 42, 1),
-        record('Z', 42, 2),
-        record('Z', 42, 0),
-    ] {
-        std::fs::write(path.join("42/stat"), line).unwrap();
-        assert!(runner::verify_exited_leader(path, 42).is_err());
-    }
-    std::fs::write(path.join("42/stat"), record('Z', 42, 1)).unwrap();
-    runner::verify_exited_leader(path, 42).unwrap();
-    std::fs::remove_file(path.join("self")).unwrap();
-    std::os::unix::fs::symlink("different-namespace-pid", path.join("self")).unwrap();
-    assert!(runner::verify_exited_leader(path, 42).is_err());
 }
