@@ -789,3 +789,73 @@ fn sweep_refuses_to_mutate_if_cpu_curve_cannot_be_restored() {
         .0
         .contains("no restorable original value"));
 }
+
+#[test]
+fn retry_keeps_the_original_sweep_baseline_until_verified() {
+    use std::{
+        sync::Arc,
+        thread,
+        time::{Duration, Instant},
+    };
+    use zensmu_core::bench::sweep::{SweepConfig, SweepWorkload};
+
+    let (mock, hw) = mock_9700x();
+    let mock = Arc::new(mock);
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::with_runtime(
+        100,
+        mock.clone(),
+        SnapshotStore::new(temp.path().into()),
+        Default::default(),
+    );
+    let mut config = SweepConfig {
+        steps: vec![-5],
+        workload: SweepWorkload::Command {
+            program: "true".into(),
+            args: vec![],
+        },
+        sample_interval_ms: 100,
+        cooldown_secs: 0,
+        allow_extreme: false,
+        inherit_cmd_output: false,
+    };
+    let setter = hw.capabilities.set_co_per_core.unwrap();
+    mock.set_reject_opcode(setter.primary.opcode, SmuStatus::Failed);
+    if let Some(alternate) = setter.fallback {
+        mock.set_reject_opcode(alternate.opcode, SmuStatus::Failed);
+    }
+    let complete = |app: &mut App| {
+        let start = Instant::now();
+        while app.bench.running && start.elapsed() < Duration::from_secs(5) {
+            app.drain_bench_events(mock.as_ref(), &hw);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!app.bench.running);
+    };
+    app.start_undervolt_sweep(mock.as_ref(), &hw, config.clone(), false);
+    complete(&mut app);
+    assert_eq!(co::get_co(mock.as_ref(), &hw).unwrap().cores[0].margin, -5);
+    let original_file = std::fs::read(app.snapshot_store.last_state_path()).unwrap();
+    let original_error = app.bench.stop_and_join().unwrap_err().to_string();
+
+    config.steps = vec![0];
+    app.start_undervolt_sweep(mock.as_ref(), &hw, config.clone(), false);
+    assert!(!app.bench.running);
+    assert_eq!(
+        app.bench.stop_and_join().unwrap_err().to_string(),
+        original_error
+    );
+    assert_eq!(
+        std::fs::read(app.snapshot_store.last_state_path()).unwrap(),
+        original_file
+    );
+    assert_eq!(co::get_co(mock.as_ref(), &hw).unwrap().cores[0].margin, -5);
+
+    // A user restored the original CPU CO through the independent all-core setter.
+    co::set_co_all(mock.as_ref(), &hw, 0, false, false).unwrap();
+    app.start_undervolt_sweep(mock.as_ref(), &hw, config, false);
+    assert!(app.bench.running);
+    complete(&mut app);
+    app.bench.stop_and_join().unwrap();
+    assert!(app.bench.sweep_report.as_ref().unwrap().passed);
+}

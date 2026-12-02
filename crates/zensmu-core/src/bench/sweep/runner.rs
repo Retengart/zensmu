@@ -473,7 +473,7 @@ fn command_state(pid: u32) -> io::Result<CommandState> {
     }
 }
 
-fn group_member_state(stat_path: &std::path::Path, group: &str) -> io::Result<Option<u8>> {
+fn group_member_exited(stat_path: &std::path::Path, group: &str) -> io::Result<Option<bool>> {
     let stat = std::fs::read(stat_path)?;
     // comm can contain spaces, ')' and non-UTF-8 bytes. Get the group and
     // state from one record in case a PID was reused during the scan.
@@ -491,7 +491,14 @@ fn group_member_state(stat_path: &std::path::Path, group: &str) -> io::Result<Op
         .copied()
         .ok_or_else(malformed)?;
     let pgrp = fields.nth(1).ok_or_else(malformed)?;
-    Ok((pgrp == group.as_bytes()).then_some(state))
+    if pgrp != group.as_bytes() {
+        return Ok(None);
+    }
+    // /proc reports the initial thread's state. It may have exited via
+    // pthread_exit while other threads in this process still run.
+    // num_threads is field 20, fifteen fields after pgrp.
+    let threads = fields.nth(14).ok_or_else(malformed)?;
+    Ok(Some(matches!(state, b'Z' | b'X') && threads == b"1"))
 }
 
 /// Check procfs describes our PID namespace before trusting an empty group scan.
@@ -499,10 +506,7 @@ pub(super) fn verify_exited_leader(procfs: &std::path::Path, leader: u32) -> io:
     let group = leader.to_string();
     if std::fs::read_link(procfs.join("self"))?
         != std::path::Path::new(&std::process::id().to_string())
-        || !matches!(
-            group_member_state(&procfs.join(&group).join("stat"), &group)?,
-            Some(b'Z' | b'X')
-        )
+        || group_member_exited(&procfs.join(&group).join("stat"), &group)? != Some(true)
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -533,7 +537,7 @@ fn group_has_live_member(leader: u32) -> io::Result<bool> {
         if actual_group < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
             continue;
         }
-        let state = match group_member_state(&entry.path().join("stat"), &group) {
+        let exited = match group_member_exited(&entry.path().join("stat"), &group) {
             Ok(state) => state,
             Err(error)
                 if error.kind() == io::ErrorKind::NotFound
@@ -543,7 +547,7 @@ fn group_has_live_member(leader: u32) -> io::Result<bool> {
             }
             Err(error) => return Err(error),
         };
-        if state.is_some_and(|state| !matches!(state, b'Z' | b'X')) {
+        if exited == Some(false) {
             return Ok(true);
         }
     }

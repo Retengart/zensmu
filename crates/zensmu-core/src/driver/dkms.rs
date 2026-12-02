@@ -1,7 +1,4 @@
-use super::cmd::{
-    command_exists, command_output, ensure_command_available, make_temp_dir, require_root, run_cmd,
-    trusted_temp_parent,
-};
+use super::cmd::{command_exists, ensure_command_available, make_temp_dir, require_root, run_cmd};
 use super::lifecycle::load_driver;
 use super::status::inspect_driver_status;
 use super::{
@@ -11,14 +8,9 @@ use super::{
     ZENSMU_MANAGED_MARKER, ZENSMU_MODULES_LOAD_MARKER,
 };
 use crate::error::{Error, Result};
-use std::ffi::CString;
 use std::fs;
-use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Render the canonical `dkms.conf` for `ryzen_smu` at a given DKMS version.
@@ -304,210 +296,111 @@ fn parse_makefile_version(src_dir: &Path) -> Option<String> {
     None
 }
 
-fn rebuild_version(version: &str) -> String {
+/// Stage a complete `ryzen_smu` DKMS source tree into `<usr_src>/ryzen_smu-<version>`
+/// atomically via a sibling temporary directory so an interrupted copy can never leave
+/// an unmarked directory behind that blocks subsequent installs.
+pub(super) fn stage_dkms_tree_in(usr_src: &Path, src_dir: &Path, version: &str) -> Result<PathBuf> {
+    let dst_dir = usr_src.join(format!("ryzen_smu-{version}"));
+    let marker_path = dst_dir.join(ZENSMU_MANAGED_MARKER);
+    if dst_dir.exists() && !marker_path.is_file() {
+        return Err(Error::InvalidInput(format!(
+            "DKMS sources at {} are managed outside zensmu",
+            dst_dir.display(),
+        )));
+    }
+
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    format!("{version}.rebuild.{stamp}.{}", std::process::id())
-}
-
-fn same_source_files(staged: &Path, existing: &Path) -> io::Result<bool> {
-    let mut matched = 0;
-    for entry in fs::read_dir(existing)? {
-        let entry = entry?;
-        let source = staged.join(entry.file_name());
-        if !entry.file_type()?.is_file()
-            || !source.is_file()
-            || fs::read(source)? != fs::read(entry.path())?
-        {
-            return Ok(false);
-        }
-        matched += 1;
-    }
-    Ok(fs::read_dir(staged)?.collect::<io::Result<Vec<_>>>()?.len() == matched)
-}
-
-pub(super) fn active_bundle_matches(
-    usr_src: &Path,
-    bundle: &Path,
-    base: &str,
-    installed: &str,
-) -> io::Result<bool> {
-    let numeric = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
-    if installed != base
-        && !installed
-            .strip_prefix(base)
-            .and_then(|suffix| suffix.strip_prefix(".rebuild."))
-            .and_then(|suffix| suffix.split_once('.'))
-            .is_some_and(|(stamp, pid)| numeric(stamp) && numeric(pid))
-    {
-        return Ok(false);
-    }
-    if !valid_path_component(installed) {
-        return Ok(false);
-    }
-    let existing = usr_src.join(format!("ryzen_smu-{installed}"));
-    let has_file = |path: &Path| path.symlink_metadata().is_ok_and(|entry| entry.is_file());
-    let marker = existing.join(ZENSMU_MANAGED_MARKER);
-    let config = existing.join("dkms.conf");
-    if !existing
-        .symlink_metadata()
-        .is_ok_and(|entry| entry.is_dir())
-        || !has_file(&marker)
-        || !has_file(&config)
-        || fs::read(&marker)? != format!("{installed}\n").as_bytes()
-        || fs::read(&config)? != render_dkms_conf(installed).as_bytes()
-    {
-        return Ok(false);
-    }
-    let mut matched = 2;
-    for entry in fs::read_dir(bundle)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if !name.to_str().is_some_and(is_dkms_source_file) || !entry.file_type()?.is_file() {
-            continue;
-        }
-        let path = existing.join(name);
-        if !has_file(&path) || fs::read(path)? != fs::read(entry.path())? {
-            return Ok(false);
-        }
-        matched += 1;
-    }
-    Ok(fs::read_dir(existing)?
-        .collect::<io::Result<Vec<_>>>()?
-        .len()
-        == matched)
-}
-
-fn publish_sources(staged: &Path, destination: &Path) -> io::Result<()> {
-    let from = CString::new(staged.as_os_str().as_bytes())?;
-    let to = CString::new(destination.as_os_str().as_bytes())?;
-    // SAFETY: both paths are NUL-terminated and valid for the duration of the call.
-    if unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// Reuse identical managed sources or publish a complete tree at a new path.
-/// An occupied directory is never exchanged or taken into our temporary directory.
-pub(super) fn stage_dkms_tree_in(
-    usr_src: &Path,
-    src_dir: &Path,
-    version: &str,
-) -> Result<(String, PathBuf)> {
-    if !valid_path_component(version) {
-        return Err(Error::InvalidInput(format!(
-            "invalid DKMS source version {version:?}"
-        )));
-    }
-    let io_error = |path: &Path, source| Error::Io {
-        path: path.display().to_string(),
+    let staging_dir = usr_src.join(format!(
+        ".ryzen_smu-{version}.staging.{}.{stamp}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&staging_dir).map_err(|source| Error::Io {
+        path: staging_dir.display().to_string(),
         source,
-    };
-    let staged = tempfile::Builder::new()
-        .prefix(".zensmu-dkms-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(usr_src)
-        .map_err(|source| io_error(usr_src, source))?;
+    })?;
 
-    for entry in fs::read_dir(src_dir).map_err(|source| io_error(src_dir, source))? {
-        let entry = entry.map_err(|source| io_error(src_dir, source))?;
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if is_dkms_source_file(name)
-            && entry
-                .file_type()
-                .map_err(|source| io_error(&path, source))?
-                .is_file()
-        {
-            fs::copy(&path, staged.path().join(name)).map_err(|source| io_error(&path, source))?;
-        }
-    }
-    for required in ["drv.c", "smu.c", "smu.h", "Makefile", "LICENSE"] {
-        if !staged.path().join(required).is_file() {
-            return Err(Error::InvalidInput(format!(
-                "missing DKMS source {}",
-                src_dir.join(required).display()
-            )));
-        }
-    }
-    fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o755))
-        .map_err(|source| io_error(staged.path(), source))?;
-    let mut candidate = version.to_owned();
-    loop {
-        let config = staged.path().join("dkms.conf");
-        fs::write(&config, render_dkms_conf(&candidate)).map_err(|e| io_error(&config, e))?;
-        let marker = staged.path().join(ZENSMU_MANAGED_MARKER);
-        fs::write(&marker, format!("{candidate}\n")).map_err(|e| io_error(&marker, e))?;
-        let destination = usr_src.join(format!("ryzen_smu-{candidate}"));
-        match publish_sources(staged.path(), &destination) {
-            Ok(()) => {
-                let _ = staged.keep();
-                return Ok((candidate, destination));
+    let populate = (|| -> Result<()> {
+        let entries = fs::read_dir(src_dir).map_err(|source| Error::Io {
+            path: src_dir.display().to_string(),
+            source,
+        })?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && candidate == version => {
-                if !destination.symlink_metadata().is_ok_and(|s| s.is_dir())
-                    || !destination
-                        .join(ZENSMU_MANAGED_MARKER)
-                        .symlink_metadata()
-                        .is_ok_and(|s| s.is_file())
-                {
-                    return Err(Error::InvalidInput(format!(
-                        "DKMS sources at {} are managed outside zensmu",
-                        destination.display()
-                    )));
-                }
-                if same_source_files(staged.path(), &destination)
-                    .map_err(|e| io_error(&destination, e))?
-                {
-                    return Ok((candidate, destination));
-                }
-                candidate = rebuild_version(version);
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !is_dkms_source_file(name) {
+                continue;
             }
-            Err(e) => return Err(io_error(&destination, e)),
+            let dst_file = staging_dir.join(name);
+            fs::copy(&path, &dst_file).map_err(|source| Error::Io {
+                path: dst_file.display().to_string(),
+                source,
+            })?;
         }
+
+        let dkms_conf_path = staging_dir.join("dkms.conf");
+        fs::write(&dkms_conf_path, render_dkms_conf(version)).map_err(|source| Error::Io {
+            path: dkms_conf_path.display().to_string(),
+            source,
+        })?;
+
+        let staged_marker = staging_dir.join(ZENSMU_MANAGED_MARKER);
+        fs::write(&staged_marker, format!("{version}\n")).map_err(|source| Error::Io {
+            path: staged_marker.display().to_string(),
+            source,
+        })?;
+        Ok(())
+    })();
+
+    if let Err(err) = populate {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(err);
     }
+
+    if dst_dir.exists() {
+        let backup_dir = usr_src.join(format!(
+            ".ryzen_smu-{version}.backup.{}.{stamp}",
+            std::process::id()
+        ));
+        fs::rename(&dst_dir, &backup_dir).map_err(|source| {
+            let _ = fs::remove_dir_all(&staging_dir);
+            Error::Io {
+                path: dst_dir.display().to_string(),
+                source,
+            }
+        })?;
+        if let Err(source) = fs::rename(&staging_dir, &dst_dir) {
+            let _ = fs::rename(&backup_dir, &dst_dir);
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(Error::Io {
+                path: dst_dir.display().to_string(),
+                source,
+            });
+        }
+        let _ = fs::remove_dir_all(&backup_dir);
+    } else if let Err(source) = fs::rename(&staging_dir, &dst_dir) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(Error::Io {
+            path: dst_dir.display().to_string(),
+            source,
+        });
+    }
+
+    Ok(dst_dir)
 }
 
-fn stage_dkms_tree(src_dir: &Path, version: &str) -> Result<(String, PathBuf)> {
+fn stage_dkms_tree(src_dir: &Path, version: &str) -> Result<PathBuf> {
     stage_dkms_tree_in(Path::new("/usr/src"), src_dir, version)
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct DkmsTarget<'a> {
-    pub kernel: &'a str,
-    pub arch: &'a str,
-}
-
-pub(super) fn read_dkms_arch() -> Result<String> {
-    let output = run_cmd("uname", &["-m"], &[])?;
-    let arch = std::str::from_utf8(&output.stdout)
-        .ok()
-        .map(str::trim)
-        .filter(|arch| valid_path_component(arch));
-    if let (true, Some(arch)) = (output.status.success(), arch) {
-        Ok(arch.to_owned())
-    } else {
-        Err(Error::InvalidInput(
-            "could not determine the DKMS architecture".into(),
-        ))
-    }
-}
-
-fn installed_entry(line: &str) -> Option<(&str, DkmsTarget<'_>)> {
+fn installed_entry(line: &str) -> Option<(&str, &str)> {
     let (entry, state) = line.split_once(':')?;
     if state.split_whitespace().next() != Some("installed") {
         return None;
@@ -523,173 +416,31 @@ fn installed_entry(line: &str) -> Option<(&str, DkmsTarget<'_>)> {
     } else {
         return None;
     };
-    let arch = fields.next()?;
-    if version.is_empty() || kernel.is_empty() || arch.is_empty() {
+    if version.is_empty() || kernel.is_empty() {
         return None;
     }
-    Some((version, DkmsTarget { kernel, arch }))
+    Some((version, kernel))
 }
 
-pub(super) fn installed_version_for_target<'a>(
-    status: &'a str,
-    target: DkmsTarget<'_>,
-) -> Option<&'a str> {
-    one_installed_version(status, target).ok().flatten()
-}
-
-fn one_installed_version<'a>(status: &'a str, target: DkmsTarget<'_>) -> Result<Option<&'a str>> {
-    let mut versions = status
+pub(super) fn installed_version_for_kernel<'a>(status: &'a str, kernel: &str) -> Option<&'a str> {
+    status
         .lines()
         .filter_map(installed_entry)
-        .filter_map(|(version, entry)| {
-            (entry.kernel == target.kernel && entry.arch == target.arch).then_some(version)
-        });
-    let first = versions.next();
-    if versions.any(|version| Some(version) != first) {
-        return Err(Error::InvalidInput(format!(
-            "DKMS reported multiple installed ryzen_smu versions for {} ({})",
-            target.kernel, target.arch,
-        )));
-    }
-    Ok(first)
+        .find_map(|(version, target)| (target == kernel).then_some(version))
 }
 
 pub(super) fn previous_for_replacement<'a>(
     module_present: bool,
     status: Option<&'a str>,
-    target: DkmsTarget<'_>,
+    kernel: &str,
 ) -> Result<Option<&'a str>> {
-    let previous = status
-        .map(|status| one_installed_version(status, target))
-        .transpose()?
-        .flatten();
+    let previous = status.and_then(|status| installed_version_for_kernel(status, kernel));
     if module_present && previous.is_none() {
         return Err(Error::InvalidInput(format!(
-            "cannot safely replace the existing ryzen_smu module for {} ({}): no unambiguous installed DKMS version available for rollback",
-            target.kernel, target.arch,
+            "cannot safely replace the existing ryzen_smu module for {kernel}: no installed DKMS version available for rollback",
         )));
     }
     Ok(previous)
-}
-
-pub(super) const RYZEN_SMU_MODULE_SYSFS: &str = "/sys/module/ryzen_smu";
-
-fn valid_path_component(value: &str) -> bool {
-    !value.is_empty()
-        && value != "."
-        && value != ".."
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
-}
-
-fn loaded_build_id(note: &[u8]) -> Option<String> {
-    let word = |start| {
-        Some(u32::from_ne_bytes(
-            note.get(start..start + 4)?.try_into().ok()?,
-        ))
-    };
-    if word(0)? != 4 || word(8)? != 3 || note.get(12..16)? != b"GNU\0" {
-        return None;
-    }
-    let size = usize::try_from(word(4)?).ok()?;
-    let bytes = note.get(16..16_usize.checked_add(size)?)?;
-    (!bytes.is_empty()).then(|| bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-fn module_build_id(path: &Path) -> Option<String> {
-    let decompressor = match path.extension()?.to_str()? {
-        "ko" => None,
-        "gz" => Some("gzip"),
-        "xz" => Some("xz"),
-        "zst" => Some("zstd"),
-        _ => return None,
-    };
-    let temp;
-    let raw_file = if let Some(program) = decompressor {
-        let output = command_output(Command::new(program).args(["-dc", "--"]).arg(path)).ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        temp = tempfile::NamedTempFile::new_in(trusted_temp_parent().ok()?).ok()?;
-        fs::write(temp.path(), output.stdout).ok()?;
-        temp.path()
-    } else {
-        path
-    };
-    let notes = command_output(
-        Command::new("readelf")
-            .arg("--notes")
-            .arg(raw_file)
-            .env("LC_ALL", "C"),
-    )
-    .ok()?;
-    if !notes.status.success() {
-        return None;
-    }
-    let notes = std::str::from_utf8(&notes.stdout).ok()?;
-    let id = notes
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("Build ID: "))?;
-    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_ascii_lowercase())
-}
-
-fn retained_build_id(version: &str, target: DkmsTarget<'_>) -> Option<String> {
-    if ![version, target.kernel, target.arch]
-        .into_iter()
-        .all(valid_path_component)
-    {
-        return None;
-    }
-    let artifacts = super::dkms_tree::effective_dkms_tree()
-        .ok()?
-        .join("ryzen_smu")
-        .join(version)
-        .join(target.kernel)
-        .join(target.arch)
-        .join("module");
-    let artifact = [
-        "ryzen_smu.ko",
-        "ryzen_smu.ko.zst",
-        "ryzen_smu.ko.xz",
-        "ryzen_smu.ko.gz",
-    ]
-    .into_iter()
-    .map(|name| artifacts.join(name))
-    .find(|path| path.is_file())?;
-    module_build_id(&artifact)
-}
-
-pub(super) fn installed_build_id(
-    version: &str,
-    target: DkmsTarget<'_>,
-    module_path: Option<&Path>,
-) -> Option<String> {
-    let disk = module_build_id(module_path?)?;
-    (retained_build_id(version, target)? == disk).then_some(disk)
-}
-
-pub(super) fn running_build_id() -> Option<String> {
-    let note = Path::new(RYZEN_SMU_MODULE_SYSFS).join("notes/.note.gnu.build-id");
-    loaded_build_id(&fs::read(note).ok()?)
-}
-
-pub(super) fn owns_running_dkms_module(
-    status: Option<&str>,
-    target: DkmsTarget<'_>,
-    targets: &[(String, PathBuf)],
-    running_id: Option<&str>,
-    installed_id: impl FnOnce(&str) -> Option<String>,
-) -> bool {
-    let Some(running_id) = running_id else {
-        return false;
-    };
-    status
-        .and_then(|status| installed_version_for_target(status, target))
-        .filter(|version| targets.iter().any(|(target, _)| target == version))
-        .and_then(installed_id)
-        .as_deref()
-        == Some(running_id)
 }
 
 fn checked_command<F>(run: &mut F, command: &str, args: &[&str]) -> Result<()>
@@ -707,226 +458,96 @@ where
     )))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BuildProbe<'a> {
-    Retained(&'a str),
-    Resolved,
-    Running,
-}
-
-pub(super) struct PreviousDkmsBuild<'a> {
-    pub version: &'a str,
-    pub id: String,
-    pub was_loaded: bool,
-    pub had_interface: bool,
-}
-
-fn registered_version<F>(run: &mut F, target: DkmsTarget<'_>) -> Result<Option<String>>
-where
-    F: FnMut(&str, &[&str]) -> Result<Output>,
-{
-    let status = run(
-        "dkms",
-        &[
-            "status",
-            "-m",
-            "ryzen_smu",
-            "-k",
-            target.kernel,
-            "-a",
-            target.arch,
-        ],
-    )?;
-    if !status.status.success() {
-        return Err(Error::InvalidInput(format!(
-            "could not read DKMS status for {} ({}): {}",
-            target.kernel,
-            target.arch,
-            String::from_utf8_lossy(&status.stderr).trim(),
-        )));
-    }
-    Ok(one_installed_version(&String::from_utf8_lossy(&status.stdout), target)?.map(str::to_owned))
-}
-
-fn install_dkms_build<F>(run: &mut F, version: &str, target: DkmsTarget<'_>) -> Result<()>
-where
-    F: FnMut(&str, &[&str]) -> Result<Output>,
-{
-    checked_command(
-        run,
-        "dkms",
-        &[
-            "install",
-            "-m",
-            "ryzen_smu",
-            "-v",
-            version,
-            "-k",
-            target.kernel,
-            "-a",
-            target.arch,
-            "--force",
-        ],
-    )
-}
-
-/// Capture the candidate's ID before promotion. DKMS install hooks can load it
-/// before the command succeeds or depmod rolls back its copy on disk.
-pub(super) fn replace_dkms_version<F, G, P>(
+/// Build before replacing the installed module. DKMS keeps the previous build
+/// registered when a different version is installed for the same kernel.
+pub(super) fn replace_dkms_version<F, G>(
     candidate: &str,
-    previous: Option<&PreviousDkmsBuild<'_>>,
-    target: DkmsTarget<'_>,
+    previous: Option<&str>,
+    kernel: &str,
+    was_loaded: bool,
     mut run: F,
-    mut probe: P,
     mut activate: G,
 ) -> Result<()>
 where
     F: FnMut(&str, &[&str]) -> Result<Output>,
     G: FnMut() -> Result<()>,
-    P: FnMut(BuildProbe<'_>) -> Result<Option<String>>,
 {
     checked_command(
         &mut run,
         "dkms",
-        &[
-            "build",
-            "-m",
-            "ryzen_smu",
-            "-v",
-            candidate,
-            "-k",
-            target.kernel,
-            "-a",
-            target.arch,
-        ],
+        &["build", "-m", "ryzen_smu", "-v", candidate, "-k", kernel],
     )?;
-    let candidate_id = probe(BuildProbe::Retained(candidate))?.ok_or_else(|| {
-        Error::InvalidInput(format!(
-            "could not verify the retained DKMS build ryzen_smu/{candidate}"
-        ))
-    })?;
-    let previous_version = previous.map(|build| build.version);
-    let previous_disk = previous.map(|build| build.id.as_str());
-    let previous_live = previous
-        .filter(|build| build.was_loaded)
-        .map(|build| build.id.as_str());
-    if registered_version(&mut run, target)?.as_deref() != previous_version
-        || probe(BuildProbe::Resolved)?.as_deref() != previous_disk
-        || probe(BuildProbe::Running)?.as_deref() != previous_live
-    {
-        return Err(Error::InvalidInput(
-            "the installed or running driver changed before DKMS promotion".into(),
-        ));
-    }
 
+    let mut attempted_load = false;
     let result = (|| {
-        install_dkms_build(&mut run, candidate, target)?;
-        if registered_version(&mut run, target)?.as_deref() != Some(candidate)
-            || probe(BuildProbe::Resolved)?.as_deref() != Some(candidate_id.as_str())
-        {
-            return Err(Error::InvalidInput(format!(
-                "could not verify installed ryzen_smu/{candidate} before activation"
-            )));
+        checked_command(
+            &mut run,
+            "dkms",
+            &[
+                "install",
+                "-m",
+                "ryzen_smu",
+                "-v",
+                candidate,
+                "-k",
+                kernel,
+                "--force",
+            ],
+        )?;
+        if was_loaded {
+            checked_command(&mut run, "modprobe", &["-r", "ryzen_smu"])?;
         }
-        if let Some(id) = probe(BuildProbe::Running)? {
-            if id != candidate_id {
-                if previous_live != Some(id.as_str()) {
-                    return Err(Error::InvalidInput(
-                        "the running module changed while installing the DKMS candidate".into(),
-                    ));
-                }
-                checked_command(&mut run, "modprobe", &["-r", "ryzen_smu"])?;
-            }
-        }
-        activate()?;
-        if probe(BuildProbe::Running)?.as_deref() != Some(candidate_id.as_str())
-            || probe(BuildProbe::Resolved)?.as_deref() != Some(candidate_id.as_str())
-        {
-            return Err(Error::InvalidInput(format!(
-                "the loaded module does not match expected ryzen_smu/{candidate}"
-            )));
-        }
-        Ok(())
+        attempted_load = true;
+        activate()
     })();
-    let Err(error) = result else {
-        return Ok(());
-    };
 
-    // Verify the live state even if the package hook loaded a module before our
-    // activation code was reached. Unknown or foreign builds are left alone.
-    let unload = match probe(BuildProbe::Running) {
-        Ok(Some(id)) if id == candidate_id && previous_live != Some(id.as_str()) => {
-            checked_command(&mut run, "modprobe", &["-r", "ryzen_smu"])
-        }
-        Ok(_) => Ok(()),
-        Err(error) => Err(error),
+    let (Err(error), Some(previous)) = (&result, previous) else {
+        return result;
     };
-    if let Some(previous) = previous {
-        let disk_matches = |run: &mut F, probe: &mut P| {
-            registered_version(run, target)
-                .is_ok_and(|version| version.as_deref() == Some(previous.version))
-                && probe(BuildProbe::Resolved)
-                    .is_ok_and(|disk| disk.as_deref() == Some(previous.id.as_str()))
+    let restored = (|| {
+        let status = run("dkms", &["status", "-m", "ryzen_smu", "-k", kernel]);
+        let still_installed = status.ok().filter(|o| o.status.success()).is_some_and(|o| {
+            installed_version_for_kernel(&String::from_utf8_lossy(&o.stdout), kernel)
+                == Some(previous)
+        });
+        let unload_candidate = if attempted_load {
+            // A failed probe may leave a module loaded without a usable sysfs interface.
+            checked_command(&mut run, "modprobe", &["-r", "ryzen_smu"])
+        } else {
+            Ok(())
         };
-        if !disk_matches(&mut run, &mut probe) {
-            let restore = install_dkms_build(&mut run, previous.version, target);
-            if !disk_matches(&mut run, &mut probe) {
-                let detail = restore
-                    .err()
-                    .map_or_else(String::new, |error| format!(": {error}"));
-                return Err(Error::InvalidInput(format!(
-                    "{error}; could not verify restoration of ryzen_smu/{} on disk{detail}",
-                    previous.version,
-                )));
-            }
+        if !still_installed {
+            checked_command(
+                &mut run,
+                "dkms",
+                &[
+                    "install",
+                    "-m",
+                    "ryzen_smu",
+                    "-v",
+                    previous,
+                    "-k",
+                    kernel,
+                    "--force",
+                ],
+            )?;
         }
-    }
-    let live_matches = (|| -> Result<bool> {
-        let running = probe(BuildProbe::Running)?;
-        let Some(expected) = previous_live else {
-            return Ok(running.is_none());
-        };
-        if let Some(id) = running.as_deref() {
-            if id != expected {
-                return Ok(false);
-            }
-            if !previous.is_some_and(|build| build.had_interface) {
-                return Ok(true);
-            }
+        unload_candidate.map_err(|error| {
+            Error::InvalidInput(format!(
+                "previous module is installed on disk, but unloading the failed candidate could not be verified: {error}",
+            ))
+        })?;
+        if was_loaded && attempted_load {
+            activate()?;
         }
-        // A DKMS hook can reload the old binary without a successful probe.
-        // load_driver also checks the interface when the module is already loaded.
-        activate()?;
-        Ok(probe(BuildProbe::Running)?.as_deref() == Some(expected))
+        Ok::<(), Error>(())
     })();
-    if let Some(previous) = previous {
-        if !probe(BuildProbe::Resolved).is_ok_and(|id| id.as_deref() == Some(previous.id.as_str()))
-        {
-            return Err(Error::InvalidInput(format!(
-                "{error}; could not verify ryzen_smu/{} on disk after live recovery",
-                previous.version,
-            )));
+    Err(Error::InvalidInput(match restored {
+        Ok(()) => format!("{error}; preserved previous ryzen_smu/{previous} for {kernel}"),
+        Err(rollback) => {
+            format!("{error}; could not restore ryzen_smu/{previous} for {kernel}: {rollback}")
         }
-    }
-    if matches!(live_matches, Ok(true)) {
-        return match previous {
-            Some(previous) => Err(Error::InvalidInput(format!(
-                "{error}; preserved previous ryzen_smu/{} for {}",
-                previous.version, target.kernel,
-            ))),
-            None => Err(error),
-        };
-    }
-    let detail = unload
-        .err()
-        .or_else(|| live_matches.err())
-        .map_or_else(String::new, |error| format!(": {error}"));
-    let disk = previous.map_or_else(String::new, |old| {
-        format!("previous ryzen_smu/{} verified on disk, but ", old.version)
-    });
-    Err(Error::InvalidInput(format!(
-        "{error}; {disk}live recovery did not complete{detail}"
-    )))
+    }))
 }
 
 /// Remove a newly added failed candidate only if it is unused by every kernel.
@@ -934,23 +555,6 @@ pub(super) fn discard_unused_candidate<F>(
     candidate: &str,
     source_dir: &Path,
     mut run: F,
-) -> Result<()>
-where
-    F: FnMut(&str, &[&str]) -> Result<Output>,
-{
-    discard_unused_candidate_with_registry(
-        candidate,
-        source_dir,
-        super::dkms_tree::effective_dkms_tree,
-        &mut run,
-    )
-}
-
-fn discard_unused_candidate_with_registry<F>(
-    candidate: &str,
-    source_dir: &Path,
-    registry: impl FnOnce() -> Result<PathBuf>,
-    run: &mut F,
 ) -> Result<()>
 where
     F: FnMut(&str, &[&str]) -> Result<Output>,
@@ -970,329 +574,21 @@ where
             "candidate is still installed on a kernel".into(),
         ));
     }
-    remove_dkms_tree_with_registry(candidate, source_dir, false, registry, run)
-}
-
-pub(super) fn remove_dkms_tree<F>(
-    version: &str,
-    source_dir: &Path,
-    force: bool,
-    mut run: F,
-) -> Result<()>
-where
-    F: FnMut(&str, &[&str]) -> Result<Output>,
-{
-    remove_dkms_tree_with_registry(
-        version,
-        source_dir,
-        force,
-        super::dkms_tree::effective_dkms_tree,
+    checked_command(
         &mut run,
-    )
-}
-
-struct SourceEntry {
-    // Keep the inode open so it cannot be recycled while DKMS runs.
-    file: fs::File,
-    identity: (u64, u64, i64, i64),
-}
-
-impl SourceEntry {
-    fn identity(metadata: &fs::Metadata) -> (u64, u64, i64, i64) {
-        (
-            metadata.dev(),
-            metadata.ino(),
-            metadata.mtime(),
-            metadata.mtime_nsec(),
-        )
-    }
-
-    fn new(file: fs::File, metadata: &fs::Metadata) -> Self {
-        Self {
-            file,
-            identity: Self::identity(metadata),
-        }
-    }
-}
-
-struct SourceSnapshot {
-    directory: SourceEntry,
-    marker: Option<SourceEntry>,
-    contents: Vec<(PathBuf, SourceFileMetadata)>,
-}
-
-// Directory timestamps do not detect a file rewritten in place.
-type SourceFileMetadata = (u64, u64, u32, u64, i64, i64, i64, i64);
-
-fn snapshot_source_contents(
-    directory: &Path,
-    prefix: &Path,
-    contents: &mut Vec<(PathBuf, SourceFileMetadata)>,
-) -> io::Result<()> {
-    for entry in fs::read_dir(directory.join(prefix))? {
-        let entry = entry?;
-        let meta = entry.path().symlink_metadata()?;
-        let path = prefix.join(entry.file_name());
-        contents.push((
-            path.clone(),
-            (
-                meta.dev(),
-                meta.ino(),
-                meta.mode(),
-                meta.len(),
-                meta.mtime(),
-                meta.mtime_nsec(),
-                meta.ctime(),
-                meta.ctime_nsec(),
-            ),
-        ));
-        if meta.is_dir() {
-            snapshot_source_contents(directory, &path, contents)?;
-        }
-    }
-    Ok(())
-}
-
-impl SourceSnapshot {
-    fn open(path: &Path) -> io::Result<Option<Self>> {
-        let open = |path: &Path, flags| {
-            fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | flags)
-                .open(path)
-        };
-        let directory = match open(path, libc::O_DIRECTORY) {
-            Ok(directory) => directory,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let metadata = directory.metadata()?;
-        let open_directory = Path::new("/proc/self/fd").join(directory.as_raw_fd().to_string());
-        let marker_path = open_directory.join(ZENSMU_MANAGED_MARKER);
-        let marker = match open(&marker_path, 0) {
-            Ok(marker) => {
-                let metadata = marker.metadata()?;
-                metadata
-                    .is_file()
-                    .then(|| SourceEntry::new(marker, &metadata))
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        let mut contents = Vec::new();
-        snapshot_source_contents(&open_directory, Path::new(""), &mut contents)?;
-        contents.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        Ok(Some(Self {
-            directory: SourceEntry::new(directory, &metadata),
-            marker,
-            contents,
-        }))
-    }
-
-    fn matches(&self, moved: &Self) -> bool {
-        self.directory.identity == moved.directory.identity
-            && self.marker.as_ref().map(|marker| marker.identity)
-                == moved.marker.as_ref().map(|marker| marker.identity)
-            && self.contents == moved.contents
-    }
-
-    fn restore_marker(&self, moved: &Path) -> io::Result<()> {
-        let Some(marker) = self.marker.as_ref() else {
-            return Ok(());
-        };
-        let path = moved.join(ZENSMU_MANAGED_MARKER);
-        match path.symlink_metadata() {
-            Ok(metadata) if SourceEntry::identity(&metadata) == marker.identity => return Ok(()),
-            Ok(_) => return Err(io::Error::other("ownership marker changed during cleanup")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        let mut original =
-            fs::File::open(Path::new("/proc/self/fd").join(marker.file.as_raw_fd().to_string()))?;
-        let metadata = original.metadata()?;
-        if SourceEntry::identity(&metadata) != marker.identity {
-            return Err(io::Error::other("ownership marker changed during cleanup"));
-        }
-        let mut restored = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?;
-        io::copy(&mut original, &mut restored)?;
-        restored.set_permissions(metadata.permissions())
-    }
-}
-
-fn restore_source_path<'a>(moved: &'a Path, original: &'a Path, recovery: &Path) -> &'a Path {
-    if publish_sources(moved, original).is_ok() {
-        let _ = fs::remove_dir(recovery);
-        original
-    } else {
-        moved
-    }
-}
-
-fn remove_verified_sources(
-    path: &Path,
-    previous: SourceSnapshot,
-    cleanup: impl FnOnce(&Path) -> io::Result<()>,
-) -> Result<()> {
-    let io_error = |path: &Path, source| Error::Io {
-        path: path.display().to_string(),
-        source,
-    };
-    let parent = path
-        .parent()
-        .ok_or_else(|| Error::InvalidInput("invalid DKMS source path".into()))?;
-    let staging = tempfile::Builder::new()
-        .prefix(".zensmu-dkms-remove-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(parent)
-        .map_err(|error| io_error(parent, error))?;
-    // Never let TempDir recursively clean a tree before we know what was moved.
-    let recovery = staging.keep();
-    let moved = recovery.join("sources");
-    if let Err(error) = publish_sources(path, &moved) {
-        let _ = fs::remove_dir(&recovery);
-        return if error.kind() == io::ErrorKind::NotFound {
-            Ok(())
-        } else {
-            Err(io_error(path, error))
-        };
-    }
-    if !SourceSnapshot::open(&moved)
-        .is_ok_and(|snapshot| snapshot.is_some_and(|snapshot| previous.matches(&snapshot)))
-    {
-        let preserved = restore_source_path(&moved, path, &recovery);
-        return Err(Error::InvalidInput(format!(
-            "DKMS sources changed during removal; kept {}",
-            preserved.display(),
-        )));
-    }
-
-    if let Err(error) = cleanup(&moved) {
-        let preserved = if previous.restore_marker(&moved).is_ok() {
-            restore_source_path(&moved, path, &recovery)
-        } else {
-            &moved
-        };
-        return Err(io_error(preserved, error));
-    }
-    fs::remove_dir(&recovery).map_err(|error| io_error(&recovery, error))
-}
-
-pub(super) fn remove_dkms_tree_with_registry<F>(
-    version: &str,
-    source_dir: &Path,
-    force: bool,
-    registry: impl FnOnce() -> Result<PathBuf>,
-    run: &mut F,
-) -> Result<()>
-where
-    F: FnMut(&str, &[&str]) -> Result<Output>,
-{
-    if !valid_path_component(version) {
-        return Err(Error::InvalidInput(format!(
-            "invalid DKMS version {version:?}"
-        )));
-    }
-    let snapshot = SourceSnapshot::open(source_dir).map_err(|source| Error::Io {
+        "dkms",
+        &["remove", "-m", "ryzen_smu", "-v", candidate, "--all"],
+    )?;
+    fs::remove_dir_all(source_dir).map_err(|source| Error::Io {
         path: source_dir.display().to_string(),
         source,
-    })?;
-    if !force
-        && snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.marker.is_none())
-    {
-        return Err(Error::InvalidInput(format!(
-            "kept external DKMS sources at {}",
-            source_dir.display(),
-        )));
-    }
-    let root = registry()?;
-    if !root.is_dir() {
-        return Err(Error::InvalidInput(format!(
-            "could not verify the DKMS tree {}",
-            root.display()
-        )));
-    }
-    let root_arg = root
-        .to_str()
-        .ok_or_else(|| Error::InvalidInput("invalid DKMS tree path".into()))?;
-    let module_dir = root.join("ryzen_smu");
-    let registration = module_dir.join(version);
-    let previously_registered = registration.symlink_metadata().is_ok();
-    let removal = checked_command(
-        run,
-        "dkms",
-        &[
-            "remove",
-            "-m",
-            "ryzen_smu",
-            "-v",
-            version,
-            "--all",
-            "--dkmstree",
-            root_arg,
-        ],
-    );
-    let absent = match module_dir.symlink_metadata() {
-        Ok(meta) if meta.is_dir() => matches!(registration.symlink_metadata(),
-            Err(ref error) if error.kind() == io::ErrorKind::NotFound),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-        _ => false,
-    };
-    if !absent {
-        return removal.and_then(|()| {
-            Err(Error::InvalidInput(format!(
-                "could not confirm deregistration of ryzen_smu/{version}; kept {}",
-                source_dir.display(),
-            )))
-        });
-    }
-    let removal_failed = removal.is_err();
-    if removal_failed {
-        // A previous attempt may have deregistered the module before source cleanup failed.
-        // Empty status alone is not proof of absence on older DKMS releases.
-        let status = run(
-            "dkms",
-            &[
-                "status",
-                "-m",
-                "ryzen_smu",
-                "-v",
-                version,
-                "--dkmstree",
-                root_arg,
-            ],
-        )?;
-        if !status.status.success()
-            || !status.stdout.trim_ascii().is_empty()
-            || !status.stderr.trim_ascii().is_empty()
-        {
-            return removal;
-        }
-    }
-    let Some(snapshot) = snapshot else {
-        return Ok(());
-    };
-    // A skipped or failed command does not authorize removal of an untracked external tree.
-    if snapshot.marker.is_none() && (removal_failed || !previously_registered) {
-        return removal.and_then(|()| {
-            Err(Error::InvalidInput(format!(
-                "kept unregistered external sources at {}",
-                source_dir.display(),
-            )))
-        });
-    }
-    remove_verified_sources(source_dir, snapshot, |path| fs::remove_dir_all(path))
+    })
 }
 
 /// Remove older `zensmu`-managed DKMS registrations once `active_version` is
 /// live, keeping any version still `: installed` on another kernel.
 pub(super) fn prune_unused_managed_versions<F>(
     usr_src: &Path,
-    registry: &Path,
     active_version: &str,
     mut run: F,
 ) -> Vec<String>
@@ -1304,14 +600,7 @@ where
         if old_ver == active_version {
             continue;
         }
-        if discard_unused_candidate_with_registry(
-            &old_ver,
-            &old_dir,
-            || Ok(registry.to_owned()),
-            &mut run,
-        )
-        .is_ok()
-        {
+        if discard_unused_candidate(&old_ver, &old_dir, &mut run).is_ok() {
             pruned.push(old_ver);
         }
     }
@@ -1399,15 +688,10 @@ pub(super) fn sync_bundled_dkms(
         ));
     }
 
-    let arch = read_dkms_arch()?;
-    let target = DkmsTarget {
-        kernel: &before.kernel_release,
-        arch: &arch,
-    };
     let previous = match previous_for_replacement(
         before.loaded || before.module_installed,
         before.dkms_status.as_deref(),
-        target,
+        &before.kernel_release,
     ) {
         Ok(prev) => prev,
         Err(_) => {
@@ -1422,9 +706,11 @@ pub(super) fn sync_bundled_dkms(
         }
     };
 
-    if let Some(active) = previous.filter(|active| {
-        active_bundle_matches(usr_src, bundled_dir, &smu_ver, active).unwrap_or(false)
-    }) {
+    let managed_target = usr_src
+        .join(format!("ryzen_smu-{smu_ver}"))
+        .join(ZENSMU_MANAGED_MARKER)
+        .is_file();
+    if managed_target && previous == Some(smu_ver.as_str()) {
         best_effort_modprobe(sysfs_path, before, dry_run);
         let after = if dry_run {
             before.clone()
@@ -1435,7 +721,7 @@ pub(super) fn sync_bundled_dkms(
             &after,
             dry_run,
             format!(
-                "Bundled ryzen_smu/{active} is already installed for kernel {}.",
+                "Bundled ryzen_smu/{smu_ver} is already installed for kernel {}.",
                 before.kernel_release
             ),
         ));
@@ -1464,15 +750,10 @@ pub(super) fn install_via_dkms(
     let use_bundled = !force_upstream && bundled_dir.join("dkms.conf").is_file();
     let method_label = if use_bundled { "dkms" } else { "source" };
     let pinned = pinned_driver_release();
-    let arch = read_dkms_arch()?;
-    let target = DkmsTarget {
-        kernel: &before.kernel_release,
-        arch: &arch,
-    };
-    previous_for_replacement(
+    let previous = previous_for_replacement(
         before.loaded || before.module_installed,
         before.dkms_status.as_deref(),
-        target,
+        &before.kernel_release,
     )?;
 
     let mut steps = Vec::new();
@@ -1562,54 +843,6 @@ pub(super) fn install_via_dkms(
     ensure_command_available("gcc", "install `gcc` / C compiler first")?;
     ensure_command_available("dkms", "install `dkms` and kernel headers first")?;
 
-    let before = inspect_driver_status(sysfs_path);
-    let target = DkmsTarget {
-        kernel: &before.kernel_release,
-        arch: &arch,
-    };
-    let probe = |check: BuildProbe<'_>| -> Result<Option<String>> {
-        match check {
-            BuildProbe::Retained(version) => Ok(retained_build_id(version, target)),
-            BuildProbe::Resolved => {
-                let output = run_cmd("modinfo", &["-n", "ryzen_smu"], &[])?;
-                if !output.status.success() {
-                    return Ok(None);
-                }
-                let path = String::from_utf8_lossy(&output.stdout);
-                module_build_id(Path::new(path.trim()))
-                    .map(Some)
-                    .ok_or_else(|| {
-                        Error::InvalidInput(
-                            "could not identify the resolved ryzen_smu module".into(),
-                        )
-                    })
-            }
-            BuildProbe::Running => {
-                if !sysfs_path.exists() && !Path::new(RYZEN_SMU_MODULE_SYSFS).is_dir() {
-                    return Ok(None);
-                }
-                running_build_id().map(Some).ok_or_else(|| {
-                    Error::InvalidInput("could not identify the running ryzen_smu module".into())
-                })
-            }
-        }
-    };
-    let running = probe(BuildProbe::Running)?;
-    let previous = previous_for_replacement(
-        running.is_some() || before.module_installed,
-        before.dkms_status.as_deref(),
-        target,
-    )?;
-    let fallback = previous.map(|version| {
-        let id = installed_build_id(version, target, before.module_path.as_deref().map(Path::new))
-            .filter(|id| running.as_ref().is_none_or(|running| running == id))
-            .ok_or_else(|| Error::InvalidInput(format!(
-                "cannot safely replace ryzen_smu for {}: the installed or running module does not match the retained DKMS build",
-                target.kernel,
-            )))?;
-        Ok::<_, Error>(PreviousDkmsBuild { version, id, was_loaded: running.is_some(), had_interface: sysfs_path.is_dir() })
-    }).transpose()?;
-
     let mut temp_dir: Option<PathBuf> = None;
 
     let result = (|| -> Result<String> {
@@ -1623,13 +856,23 @@ pub(super) fn install_via_dkms(
         } else {
             let workdir = make_temp_dir("zensmu-driver-src")?;
             let clone_dir = workdir.join("ryzen_smu");
+            let clone_str = clone_dir.display().to_string();
             temp_dir = Some(workdir);
-            let mut clone = Command::new("git");
-            clone.arg("clone");
-            if !force_upstream {
-                clone.args(["--depth", "1", "--branch", pinned.tag]);
-            }
-            let clone_out = command_output(clone.arg(RYZEN_SMU_UPSTREAM_GIT).arg(&clone_dir))?;
+
+            let clone_args: Vec<&str> = if force_upstream {
+                vec!["clone", RYZEN_SMU_UPSTREAM_GIT, &clone_str]
+            } else {
+                vec![
+                    "clone",
+                    "--depth",
+                    "1",
+                    "--branch",
+                    pinned.tag,
+                    RYZEN_SMU_UPSTREAM_GIT,
+                    &clone_str,
+                ]
+            };
+            let clone_out = run_cmd("git", &clone_args, &[])?;
             if !clone_out.status.success() {
                 return Err(Error::InvalidInput(format!(
                     "git clone failed: {}",
@@ -1641,20 +884,20 @@ pub(super) fn install_via_dkms(
             let ver = if !force_upstream {
                 base_ver
             } else {
-                let rev = command_output(
-                    Command::new("git")
-                        .current_dir(&clone_dir)
-                        .args(["rev-list", "--count", "HEAD"]),
+                let rev = run_cmd(
+                    "git",
+                    &["-C", &clone_str, "rev-list", "--count", "HEAD"],
+                    &[],
                 )
                 .ok()
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|s| !s.is_empty());
-                let sha = command_output(Command::new("git").current_dir(&clone_dir).args([
-                    "rev-parse",
-                    "--short=7",
-                    "HEAD",
-                ]))
+                let sha = run_cmd(
+                    "git",
+                    &["-C", &clone_str, "rev-parse", "--short=7", "HEAD"],
+                    &[],
+                )
                 .ok()
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -1671,12 +914,16 @@ pub(super) fn install_via_dkms(
         // DKMS build --force can unbuild an installed version before compiling.
         // Use a separate registration for a rebuild so the active one survives.
         let smu_ver = if opts.force || previous == Some(smu_ver.as_str()) {
-            rebuild_version(&smu_ver)
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            format!("{smu_ver}.rebuild.{stamp}.{}", std::process::id())
         } else {
             smu_ver
         };
 
-        let (smu_ver, candidate_sources) = stage_dkms_tree(&src_dir, &smu_ver)?;
+        let candidate_sources = stage_dkms_tree(&src_dir, &smu_ver)?;
 
         let status_out = run_cmd("dkms", &["status", "-m", "ryzen_smu", "-v", &smu_ver], &[])?;
         let already_added = status_out.status.success()
@@ -1693,10 +940,10 @@ pub(super) fn install_via_dkms(
 
         if let Err(error) = replace_dkms_version(
             &smu_ver,
-            fallback.as_ref(),
-            target,
+            previous,
+            &before.kernel_release,
+            before.loaded,
             |command, args| run_cmd(command, args, &[]),
-            probe,
             || load_driver(sysfs_path, false, false).map(|_| ()),
         ) {
             // On a fresh install where `dkms install` succeeded and only `modprobe`
@@ -1729,20 +976,10 @@ pub(super) fn install_via_dkms(
                 crate::safety::persist::DEFAULT_MODULES_LOAD_PATH,
             ))?;
         }
-        let pruned = match super::dkms_tree::effective_dkms_tree() {
-            Ok(registry) => prune_unused_managed_versions(
-                Path::new("/usr/src"),
-                &registry,
-                &smu_ver,
-                |command, args| run_cmd(command, args, &[]),
-            ),
-            Err(error) => {
-                notes.push(format!(
-                    "Could not inspect previous DKMS registrations for cleanup: {error}"
-                ));
-                Vec::new()
-            }
-        };
+        let pruned =
+            prune_unused_managed_versions(Path::new("/usr/src"), &smu_ver, |command, args| {
+                run_cmd(command, args, &[])
+            });
         if !pruned.is_empty() {
             notes.push(format!(
                 "Pruned unused previous zensmu-managed DKMS version(s): {}",
@@ -1777,67 +1014,4 @@ pub(super) fn install_via_dkms(
         notes,
         status: after,
     })
-}
-
-#[cfg(test)]
-mod source_cleanup_tests {
-    use super::*;
-
-    #[test]
-    fn interrupted_source_cleanup_restores_the_marker_without_overwriting_a_new_tree() {
-        for occupied in [false, true] {
-            let fixture = tempfile::tempdir().unwrap();
-            let original = fixture.path().join("source");
-            fs::create_dir(&original).unwrap();
-            fs::write(original.join(ZENSMU_MANAGED_MARKER), "old\n").unwrap();
-            fs::write(original.join("drv.c"), "remaining source").unwrap();
-            let snapshot = SourceSnapshot::open(&original).unwrap().unwrap();
-            let result = remove_verified_sources(&original, snapshot, |moved| {
-                fs::remove_file(moved.join(ZENSMU_MANAGED_MARKER))?;
-                if occupied {
-                    fs::create_dir(&original)?;
-                    fs::write(original.join("drv.c"), "new source")?;
-                }
-                Err(io::Error::from(io::ErrorKind::PermissionDenied))
-            });
-            let preserved = if occupied {
-                assert_eq!(
-                    fs::read_to_string(original.join("drv.c")).unwrap(),
-                    "new source"
-                );
-                fs::read_dir(fixture.path())
-                    .unwrap()
-                    .map(|entry| entry.unwrap())
-                    .find(|entry| {
-                        entry
-                            .file_name()
-                            .to_string_lossy()
-                            .starts_with(".zensmu-dkms-remove-")
-                    })
-                    .unwrap()
-                    .path()
-                    .join("sources")
-            } else {
-                original
-            };
-            assert!(result
-                .unwrap_err()
-                .to_string()
-                .contains(&*preserved.to_string_lossy()));
-            assert_eq!(
-                fs::read_to_string(preserved.join("drv.c")).unwrap(),
-                "remaining source"
-            );
-            assert_eq!(
-                fs::read_to_string(preserved.join(ZENSMU_MANAGED_MARKER)).unwrap(),
-                "old\n"
-            );
-            if !occupied {
-                let retry = SourceSnapshot::open(&preserved).unwrap().unwrap();
-                remove_verified_sources(&preserved, retry, |path| fs::remove_dir_all(path))
-                    .unwrap();
-                assert!(!preserved.exists());
-            }
-        }
-    }
 }

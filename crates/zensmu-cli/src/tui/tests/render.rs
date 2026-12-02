@@ -311,7 +311,13 @@ fn tui_test_sweep_tab_controls_dry_run_modal_results_and_markdown_export() {
     report.restored_state = Some("failed to restore the previous CPU CO".into());
     let (tx, rx) = mpsc::channel();
     app.bench.rx = Some(rx);
-    tx.send(TuiBenchMsg::SweepRecoveryFailed(report)).unwrap();
+    let snapshot = zensmu_core::session::capture_snapshot(&transport, &hw).unwrap();
+    let rollback = zensmu_core::session::ConfirmationRollback::plan(&hw, &snapshot, &[]).unwrap();
+    tx.send(TuiBenchMsg::SweepRecoveryFailed(
+        report,
+        std::sync::Arc::new(rollback),
+    ))
+    .unwrap();
     app.drain_bench_events(&transport, &hw);
     let (message, kind, _) = app.status_flash.as_ref().unwrap();
     assert_eq!(*kind, FlashKind::Error);
@@ -326,7 +332,10 @@ fn tui_test_sweep_tab_controls_dry_run_modal_results_and_markdown_export() {
     app.bench.rx = Some(rx);
     tx.send(TuiBenchMsg::SweepFinished(Ok(successful))).unwrap();
     app.drain_bench_events(&transport, &hw);
-    app.bench.stop_and_join().unwrap();
+    assert!(
+        app.bench.stop_and_join().is_err(),
+        "another completion cannot clear the original recovery error"
+    );
 
     // Also render populated Core-Cycler report
     app.bench.mode = TuiTestMode::CoreCycler;

@@ -13,7 +13,6 @@
 mod cmd;
 mod distro;
 mod dkms;
-mod dkms_tree;
 mod lifecycle;
 mod lockdown;
 mod package;

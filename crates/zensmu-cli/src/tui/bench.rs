@@ -45,7 +45,7 @@ pub(super) enum TuiBenchMsg {
     CoreFinished(Result<BenchReport, String>),
     SweepProgress(SweepProgress),
     SweepFinished(Result<SweepReport, String>),
-    SweepRecoveryFailed(SweepReport),
+    SweepRecoveryFailed(SweepReport, Arc<session::ConfirmationRollback>),
 }
 
 pub(super) struct TuiBenchState {
@@ -69,6 +69,7 @@ pub(super) struct TuiBenchState {
     pub(super) sweep_report: Option<SweepReport>,
     pub(super) error: Option<String>,
     sweep_exit_error: Option<String>,
+    pending_rollback: Option<Arc<session::ConfirmationRollback>>,
     pub(super) stop_flag: Arc<AtomicBool>,
     pub(super) rx: Option<Receiver<TuiBenchMsg>>,
     #[cfg(test)]
@@ -95,6 +96,7 @@ impl Default for TuiBenchState {
             sweep_report: None,
             error: None,
             sweep_exit_error: None,
+            pending_rollback: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
             rx: None,
             #[cfg(test)]
@@ -106,7 +108,10 @@ impl Default for TuiBenchState {
 impl TuiBenchState {
     fn record_sweep_exit(&mut self, event: &TuiBenchMsg) {
         match event {
-            TuiBenchMsg::SweepRecoveryFailed(report) => {
+            TuiBenchMsg::SweepRecoveryFailed(report, rollback)
+                if self.pending_rollback.is_none() =>
+            {
+                self.pending_rollback = Some(rollback.clone());
                 self.sweep_exit_error = Some(
                     report
                         .restored_state
@@ -114,8 +119,12 @@ impl TuiBenchState {
                         .unwrap_or_else(|| "Sweep recovery failed".into()),
                 );
             }
-            TuiBenchMsg::SweepFinished(Err(error)) => self.sweep_exit_error = Some(error.clone()),
-            TuiBenchMsg::SweepFinished(Ok(_)) => self.sweep_exit_error = None,
+            TuiBenchMsg::SweepFinished(Err(error)) if self.pending_rollback.is_none() => {
+                self.sweep_exit_error = Some(error.clone())
+            }
+            TuiBenchMsg::SweepFinished(Ok(_)) if self.pending_rollback.is_none() => {
+                self.sweep_exit_error = None
+            }
             _ => {}
         }
     }
@@ -393,10 +402,15 @@ impl App {
                 } else {
                     "restore pre-sweep snapshot"
                 };
+                let retry = if self.bench.pending_rollback.is_some() {
+                    "Retry previous sweep recovery before starting · "
+                } else {
+                    ""
+                };
                 self.confirm_modal = Some(ConfirmModal::ops_modal(
                     format!(" Dry-Run Preview — Undervolt Sweep ({preset_name}) "),
                     format!(
-                        "Steps [{step_list}] · {} {}s/step · cooldown {}s · fail-fast · {post}",
+                        "{retry}Steps [{step_list}] · {} {}s/step · cooldown {}s · fail-fast · {post}",
                         self.bench.workload,
                         self.bench.sweep_duration_secs,
                         self.bench.sweep_cooldown_secs
@@ -429,6 +443,11 @@ impl App {
         }
         let preparation = (|| {
             let planned = sweep::validate_sweep_config(transport, &config, hw)?;
+            if let Some(previous) = &self.bench.pending_rollback {
+                previous.restore(transport, hw)?;
+                self.bench.pending_rollback = None;
+                self.bench.sweep_exit_error = None;
+            }
             let snapshot = session::capture_snapshot(transport, hw)?;
             let rollback = session::ConfirmationRollback::plan(hw, &snapshot, &planned)?;
             let _ = self.snapshot_store.ensure_boot_baseline(&snapshot);
@@ -473,7 +492,7 @@ impl App {
                         ) {
                             TuiBenchMsg::SweepFinished(Ok(report))
                         } else {
-                            TuiBenchMsg::SweepRecoveryFailed(report)
+                            TuiBenchMsg::SweepRecoveryFailed(report, Arc::new(rollback))
                         }
                     }
                     Err(error) => TuiBenchMsg::SweepFinished(Err(error.to_string())),
@@ -639,7 +658,7 @@ impl App {
                     self.bench.sweep_report = Some(report);
                     self.set_flash_kind(msg, kind);
                 }
-                TuiBenchMsg::SweepRecoveryFailed(report) => {
+                TuiBenchMsg::SweepRecoveryFailed(report, _) => {
                     let error = report
                         .restored_state
                         .clone()

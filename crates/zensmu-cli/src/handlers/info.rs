@@ -168,15 +168,8 @@ pub(super) fn cmd_driver(cli: &Cli, action: Option<&DriverAction>) -> Result<Cli
         }
         DriverAction::Uninstall { force, hook } => {
             if *hook {
-                match driver::uninstall_driver(&sp, false, cli.dry_run) {
-                    Ok(out) => {
-                        for note in out.notes {
-                            if note.starts_with("Keeping ") || note.starts_with("Warning:") {
-                                eprintln!("zensmu: {note}");
-                            }
-                        }
-                    }
-                    Err(err) => eprintln!("zensmu: {err}"),
+                if let Err(err) = driver::uninstall_driver(&sp, false, cli.dry_run) {
+                    eprintln!("zensmu: {err}");
                 }
                 return Ok(CliOutcome::Success);
             }
