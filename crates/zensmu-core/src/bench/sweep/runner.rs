@@ -440,8 +440,14 @@ fn spawn_pipe_drain<R: Read + AsRawFd + Send + 'static>(
         })
 }
 
+enum CommandState {
+    Running,
+    Exited { success: bool },
+    Stopped(i32),
+}
+
 // Keep the leader waitable until cleanup, so its process-group ID cannot be reused.
-fn command_exited(pid: u32) -> io::Result<bool> {
+fn command_state(pid: u32) -> io::Result<CommandState> {
     let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
     // SAFETY: waitid initializes info for our child; WNOWAIT keeps it unreaped.
     if unsafe {
@@ -449,13 +455,112 @@ fn command_exited(pid: u32) -> io::Result<bool> {
             libc::P_PID,
             pid,
             info.as_mut_ptr(),
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            libc::WEXITED | libc::WSTOPPED | libc::WNOHANG | libc::WNOWAIT,
         )
     } < 0
     {
         return Err(io::Error::last_os_error());
     }
-    Ok(unsafe { info.assume_init().si_pid() } != 0)
+    let info = unsafe { info.assume_init() };
+    if unsafe { info.si_pid() } == 0 {
+        Ok(CommandState::Running)
+    } else if matches!(info.si_code, libc::CLD_STOPPED | libc::CLD_TRAPPED) {
+        Ok(CommandState::Stopped(unsafe { info.si_status() }))
+    } else {
+        Ok(CommandState::Exited {
+            success: info.si_code == libc::CLD_EXITED && unsafe { info.si_status() } == 0,
+        })
+    }
+}
+
+fn group_member_state(stat_path: &std::path::Path, group: &str) -> io::Result<Option<u8>> {
+    let stat = std::fs::read(stat_path)?;
+    // comm can contain spaces, ')' and non-UTF-8 bytes. Get the group and
+    // state from one record in case a PID was reused during the scan.
+    let malformed = || io::Error::new(io::ErrorKind::InvalidData, "invalid process stat");
+    let end = stat
+        .iter()
+        .rposition(|&b| b == b')')
+        .ok_or_else(malformed)?;
+    let mut fields = stat[end + 1..]
+        .split(|b| b.is_ascii_whitespace())
+        .filter(|f| !f.is_empty());
+    let state = fields
+        .next()
+        .and_then(|f| f.first())
+        .copied()
+        .ok_or_else(malformed)?;
+    let pgrp = fields.nth(1).ok_or_else(malformed)?;
+    Ok((pgrp == group.as_bytes()).then_some(state))
+}
+
+/// Check procfs describes our PID namespace before trusting an empty group scan.
+pub(super) fn verify_exited_leader(procfs: &std::path::Path, leader: u32) -> io::Result<()> {
+    let group = leader.to_string();
+    if std::fs::read_link(procfs.join("self"))?
+        != std::path::Path::new(&std::process::id().to_string())
+        || !matches!(
+            group_member_state(&procfs.join(&group).join("stat"), &group)?,
+            Some(b'Z' | b'X')
+        )
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "procfs does not show the exited workload leader in its process group",
+        ));
+    }
+    Ok(())
+}
+
+/// A zombie leader still makes killpg(pgid, 0) succeed. Inspect the other
+/// members while its PID is reserved, counting stopped workloads as live.
+fn group_has_live_member(leader: u32) -> io::Result<bool> {
+    let group = leader.to_string();
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<libc::pid_t>().ok())
+        else {
+            continue;
+        };
+        // Querying group membership needs no ownership and sends no signal.
+        let actual_group = unsafe { libc::getpgid(pid) };
+        if actual_group >= 0 && actual_group != leader as libc::pid_t {
+            continue;
+        }
+        if actual_group < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            continue;
+        }
+        let state = match group_member_state(&entry.path().join("stat"), &group) {
+            Ok(state) => state,
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ESRCH) =>
+            {
+                continue
+            }
+            Err(error) => return Err(error),
+        };
+        if state.is_some_and(|state| !matches!(state, b'Z' | b'X')) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+// After reaping the leader only observe; sending a signal could hit a reused PGID.
+fn group_still_live_after_wait(leader: u32) -> io::Result<bool> {
+    if unsafe { libc::killpg(leader as libc::pid_t, 0) } == 0 {
+        return group_has_live_member(leader);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        Ok(false)
+    } else {
+        Err(error)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -538,16 +643,33 @@ where
     let mut last_sample = Instant::now() - sample_interval;
     let mut sampled_once = false;
     let mut cancelled = false;
+    let mut terminate_group = true;
     while command_error.is_none() {
         if stop_flag.load(Ordering::Relaxed) {
             cancelled = true;
             break;
         }
-        match command_exited(child.id()) {
-            Ok(true) => break,
-            Ok(false) => {}
+        match command_state(child.id()) {
+            Ok(CommandState::Exited { success: true }) => {
+                match verify_exited_leader(std::path::Path::new("/proc"), child.id()).and_then(|()| group_has_live_member(child.id())) {
+                    Ok(false) => terminate_group = false,
+                    Ok(true) => command_error = Some("launcher exited with unfinished workload processes; it must wait for them and return their status".into()),
+                    Err(error) => command_error = Some(format!("could not verify workload completion: {error}")),
+                }
+                break;
+            }
+            Ok(CommandState::Exited { success: false }) => break,
+            Ok(CommandState::Stopped(signal)) => {
+                command_error = Some(format!("workload stopped on signal {signal}"));
+                break;
+            }
+            Ok(CommandState::Running) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => {
+                // With no waitable child this numeric PGID is no longer ours to signal.
+                if error.raw_os_error() == Some(libc::ECHILD) {
+                    terminate_group = false;
+                }
                 command_error = Some(format!("failed waiting for command: {error}"));
                 break;
             }
@@ -581,11 +703,11 @@ where
         thread::sleep(poll_slice);
     }
 
-    // The launcher may have exited with children still running. Signal its group
-    // before reaping the leader on normal exit, cancellation, and monitor errors.
+    // Kill unfinished groups before reaping their leader. A successful step
+    // must not depend on killing a benchmark it was supposed to finish.
     let pid = child.id() as libc::pid_t;
     // SAFETY: process_group(0) made this child the leader of its own group.
-    if unsafe { libc::killpg(pid, libc::SIGKILL) } < 0 {
+    if terminate_group && unsafe { libc::killpg(pid, libc::SIGKILL) } < 0 {
         let error = io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::ESRCH) {
             command_error = Some(format!("could not stop workload process group: {error}"));
@@ -598,6 +720,13 @@ where
             command_error = Some(format!("failed reaping command: {error}"));
         })
         .ok();
+    if !terminate_group && command_error.is_none() && !cancelled {
+        match group_still_live_after_wait(child.id()) {
+            Ok(false) => {}
+            Ok(true) => command_error = Some("workload group is still active after its launcher exited; could not verify completion".into()),
+            Err(error) => command_error = Some(format!("could not verify final workload group state: {error}")),
+        }
+    }
     drain_done.store(true, Ordering::Release);
 
     // If the command finished faster than the warmup window, capture a fallback sample.

@@ -68,6 +68,7 @@ pub(super) struct TuiBenchState {
     pub(super) sweep_progress: Option<SweepProgress>,
     pub(super) sweep_report: Option<SweepReport>,
     pub(super) error: Option<String>,
+    sweep_exit_error: Option<String>,
     pub(super) stop_flag: Arc<AtomicBool>,
     pub(super) rx: Option<Receiver<TuiBenchMsg>>,
     #[cfg(test)]
@@ -93,6 +94,7 @@ impl Default for TuiBenchState {
             sweep_progress: None,
             sweep_report: None,
             error: None,
+            sweep_exit_error: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
             rx: None,
             #[cfg(test)]
@@ -102,6 +104,22 @@ impl Default for TuiBenchState {
 }
 
 impl TuiBenchState {
+    fn record_sweep_exit(&mut self, event: &TuiBenchMsg) {
+        match event {
+            TuiBenchMsg::SweepRecoveryFailed(report) => {
+                self.sweep_exit_error = Some(
+                    report
+                        .restored_state
+                        .clone()
+                        .unwrap_or_else(|| "Sweep recovery failed".into()),
+                );
+            }
+            TuiBenchMsg::SweepFinished(Err(error)) => self.sweep_exit_error = Some(error.clone()),
+            TuiBenchMsg::SweepFinished(Ok(_)) => self.sweep_exit_error = None,
+            _ => {}
+        }
+    }
+
     pub(super) fn stop_and_join(&mut self) -> zensmu_core::Result<()> {
         self.stop_flag.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
@@ -113,19 +131,11 @@ impl TuiBenchState {
         }
         if let Some(rx) = self.rx.take() {
             for event in rx.try_iter() {
-                let error = match event {
-                    TuiBenchMsg::SweepRecoveryFailed(report) => Some(
-                        report
-                            .restored_state
-                            .unwrap_or_else(|| "Sweep recovery failed".into()),
-                    ),
-                    TuiBenchMsg::SweepFinished(Err(error)) => Some(error),
-                    _ => None,
-                };
-                if let Some(error) = error {
-                    return Err(zensmu_core::Error::InvalidInput(error));
-                }
+                self.record_sweep_exit(&event);
             }
+        }
+        if let Some(error) = &self.sweep_exit_error {
+            return Err(zensmu_core::Error::InvalidInput(error.clone()));
         }
         Ok(())
     }
@@ -543,6 +553,7 @@ impl App {
 
         let mut refresh_after_sweep = false;
         for msg in drained {
+            self.bench.record_sweep_exit(&msg);
             match msg {
                 TuiBenchMsg::CoreProgress(p) => {
                     self.bench.core_progress = Some(p);

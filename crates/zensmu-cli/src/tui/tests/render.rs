@@ -305,7 +305,8 @@ fn tui_test_sweep_tab_controls_dry_run_modal_results_and_markdown_export() {
     assert!(md.contains("-20"));
 
     // Workload completion and restoration are separate outcomes.
-    let mut report = app.bench.sweep_report.take().unwrap();
+    let successful = app.bench.sweep_report.take().unwrap();
+    let mut report = successful.clone();
     report.passed = false;
     report.restored_state = Some("failed to restore the previous CPU CO".into());
     let (tx, rx) = mpsc::channel();
@@ -315,6 +316,17 @@ fn tui_test_sweep_tab_controls_dry_run_modal_results_and_markdown_export() {
     let (message, kind, _) = app.status_flash.as_ref().unwrap();
     assert_eq!(*kind, FlashKind::Error);
     assert_eq!(message, "failed to restore the previous CPU CO");
+    assert!(app
+        .bench
+        .stop_and_join()
+        .unwrap_err()
+        .to_string()
+        .contains(message));
+    let (tx, rx) = mpsc::channel();
+    app.bench.rx = Some(rx);
+    tx.send(TuiBenchMsg::SweepFinished(Ok(successful))).unwrap();
+    app.drain_bench_events(&transport, &hw);
+    app.bench.stop_and_join().unwrap();
 
     // Also render populated Core-Cycler report
     app.bench.mode = TuiTestMode::CoreCycler;

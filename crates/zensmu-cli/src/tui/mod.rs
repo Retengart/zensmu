@@ -63,14 +63,21 @@ pub fn run_tui(
     app.refresh_mailbox(transport, hw);
     app.refresh_persist_status(hw);
 
+    let terminal_result = run_event_loop(&mut guard, &mut app, transport, hw);
+    finish_tui(&mut app, terminal_result)
+}
+
+fn run_event_loop(
+    guard: &mut TerminalGuard,
+    app: &mut App,
+    transport: &dyn zensmu_core::transport::SmuTransport,
+    hw: &zensmu_core::hw::identity::HardwareContext,
+) -> std::io::Result<()> {
     let mut last_tick = Instant::now();
 
     loop {
         app.drain_bench_events(transport, hw);
-        guard
-            .terminal
-            .draw(|frame| draw_ui(frame, &app, hw))
-            .map_err(tty_io_err)?;
+        guard.terminal.draw(|frame| draw_ui(frame, app, hw))?;
 
         let tick_duration = Duration::from_millis(app.interval_ms);
         let timeout = tick_duration
@@ -78,8 +85,8 @@ pub fn run_tui(
             .unwrap_or(Duration::ZERO)
             .min(Duration::from_millis(100));
 
-        if event::poll(timeout).map_err(tty_io_err)? {
-            if let Event::Key(key) = event::read().map_err(tty_io_err)? {
+        if event::poll(timeout)? {
+            if let Event::Key(key) = event::read()? {
                 if app.handle_key(key, transport, hw) {
                     break;
                 }
@@ -92,10 +99,21 @@ pub fn run_tui(
         }
     }
 
-    app.bench.stop_and_join()?;
+    Ok(())
+}
+
+fn finish_tui(app: &mut App, terminal_result: std::io::Result<()>) -> zensmu_core::Result<()> {
+    let shutdown_result = app.bench.stop_and_join();
     if let Some(mut rec) = app.recorder.take() {
         let _ = rec.flush();
     }
 
-    Ok(())
+    match (terminal_result, shutdown_result) {
+        (Err(terminal), Err(shutdown)) => Err(tty_io_err(std::io::Error::new(
+            terminal.kind(),
+            format!("{terminal}; {shutdown}"),
+        ))),
+        (Err(terminal), Ok(())) => Err(tty_io_err(terminal)),
+        (Ok(()), shutdown) => shutdown,
+    }
 }

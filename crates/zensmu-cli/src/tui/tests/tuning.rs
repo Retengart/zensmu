@@ -638,15 +638,20 @@ fn tune_first_write_shows_disclaimer_and_persists_ack() {
 
 #[test]
 fn closing_sweep_joins_workload_and_restores_the_configured_transport() {
-    check_closing_sweep(false);
+    check_closing_sweep(false, false);
 }
 
 #[test]
 fn closing_sweep_reports_failed_recovery_even_when_cancelled() {
-    check_closing_sweep(true);
+    check_closing_sweep(true, false);
 }
 
-fn check_closing_sweep(reject_recovery: bool) {
+#[test]
+fn terminal_io_failure_reports_and_waits_for_failed_sweep_recovery() {
+    check_closing_sweep(true, true);
+}
+
+fn check_closing_sweep(reject_recovery: bool, terminal_failure: bool) {
     use std::{
         sync::Arc,
         thread,
@@ -701,7 +706,12 @@ fn check_closing_sweep(reject_recovery: bool) {
     let descendant_running = || match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         // A killed descendant can remain a zombie until the system reaper collects it.
         Ok(stat) => !matches!(stat.rsplit_once(") ").unwrap().1.as_bytes()[0], b'Z' | b'X'),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            false
+        }
         Err(error) => panic!("could not read workload state: {error}"),
     };
     assert!(descendant_running());
@@ -714,12 +724,16 @@ fn check_closing_sweep(reject_recovery: bool) {
     }
 
     let start = Instant::now();
-    let result = app.bench.stop_and_join();
+    let terminal_result = if terminal_failure {
+        Err(std::io::Error::other("terminal disconnected"))
+    } else {
+        Ok(())
+    };
+    let result = super::super::finish_tui(&mut app, terminal_result);
     if reject_recovery {
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("failed to restore"));
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("failed to restore"), "{message}");
+        assert_eq!(message.contains("terminal disconnected"), terminal_failure);
     } else {
         result.unwrap();
     }
@@ -738,8 +752,8 @@ fn check_closing_sweep(reject_recovery: bool) {
 #[test]
 fn sweep_refuses_to_mutate_if_cpu_curve_cannot_be_restored() {
     use zensmu_core::bench::sweep::{SweepConfig, SweepWorkload};
-    let mock = MockTransport::phoenix_apu();
-    let mut hw = detect_hardware(&mock, false).unwrap();
+    let mock = std::sync::Arc::new(MockTransport::phoenix_apu());
+    let mut hw = detect_hardware(mock.as_ref(), false).unwrap();
     hw.codename = Codename::StrixPoint;
     hw.topology = CpuTopology::synthetic(1, 8, 2);
     hw.capabilities = capabilities_for(hw.codename).unwrap();
@@ -754,9 +768,15 @@ fn sweep_refuses_to_mutate_if_cpu_curve_cannot_be_restored() {
         allow_extreme: false,
         inherit_cmd_output: false,
     };
-    zensmu_core::bench::sweep::validate_sweep_config(&mock, &cfg, &hw).unwrap();
-    let mut app = App::new(100);
-    app.start_undervolt_sweep(&mock, &hw, cfg, false);
+    zensmu_core::bench::sweep::validate_sweep_config(mock.as_ref(), &cfg, &hw).unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    let mut app = App::with_runtime(
+        100,
+        mock.clone(),
+        SnapshotStore::new(fixture.path().into()),
+        Default::default(),
+    );
+    app.start_undervolt_sweep(mock.as_ref(), &hw, cfg, false);
     assert!(!app.bench.running);
     let op = hw.capabilities.set_co_all_cores.unwrap().primary;
     assert!(!mock

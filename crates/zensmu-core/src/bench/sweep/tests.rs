@@ -367,3 +367,84 @@ fn inherited_tostop_terminal_rejects_external_sweep_before_any_write() {
     }
     assert!(child.status().unwrap().success());
 }
+
+#[test]
+fn a_launcher_must_wait_for_its_workload_before_its_step_can_pass() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let mock = MockTransport::granite_ridge_9700x();
+    let hw = mock_hw(Codename::GraniteRidge, &mock);
+    for (command, expected, issue) in [
+        ("true", SweepStepStatus::Passed, ""),
+        ("sleep .1 & wait", SweepStepStatus::Passed, ""),
+        (
+            "sleep 10 & exit 0",
+            SweepStepStatus::FailedCommand,
+            "unfinished workload",
+        ),
+        (
+            "trap '' HUP; sleep 10 & kill -STOP $!; exit 0",
+            SweepStepStatus::FailedCommand,
+            "unfinished workload",
+        ),
+        (
+            "kill -STOP $$",
+            SweepStepStatus::FailedCommand,
+            "stopped on signal",
+        ),
+    ] {
+        let config = SweepConfig {
+            steps: vec![-5],
+            workload: SweepWorkload::ShellCommand {
+                command: command.into(),
+            },
+            sample_interval_ms: 100,
+            cooldown_secs: 0,
+            allow_extreme: false,
+            inherit_cmd_output: false,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let timeout_stop = stop.clone();
+        let (done, receiver) = mpsc::channel();
+        let watchdog = thread::spawn(move || {
+            if receiver.recv_timeout(Duration::from_secs(3)).is_err() {
+                timeout_stop.store(true, std::sync::atomic::Ordering::Release);
+            }
+        });
+        let result = run_undervolt_sweep(&mock, &hw, &config, &stop, |_| {});
+        let _ = done.send(());
+        watchdog.join().unwrap();
+        let report = result.unwrap();
+        assert_eq!(report.results[0].status, expected, "{command}");
+        match expected {
+            SweepStepStatus::Passed => {
+                assert!(report.passed);
+                assert_eq!(report.last_passed_co, Some(-5));
+            }
+            _ => {
+                assert!(!report.passed);
+                assert_eq!(report.last_passed_co, None);
+                assert!(report.results[0].error.as_deref().unwrap().contains(issue));
+            }
+        }
+    }
+}
+
+#[test]
+fn workload_completion_requires_visible_matching_zombie_leader() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    assert!(runner::verify_exited_leader(path, 42).is_err());
+    std::os::unix::fs::symlink(std::process::id().to_string(), path.join("self")).unwrap();
+    assert!(runner::verify_exited_leader(path, 42).is_err());
+    std::fs::create_dir(path.join("42")).unwrap();
+    for record in ["42 (launcher) Z 20 99", "42 (launcher) S 20 42"] {
+        std::fs::write(path.join("42/stat"), record).unwrap();
+        assert!(runner::verify_exited_leader(path, 42).is_err());
+    }
+    std::fs::write(path.join("42/stat"), "42 (comm with ) and spaces) Z 20 42").unwrap();
+    runner::verify_exited_leader(path, 42).unwrap();
+    std::fs::remove_file(path.join("self")).unwrap();
+    std::os::unix::fs::symlink("different-namespace-pid", path.join("self")).unwrap();
+    assert!(runner::verify_exited_leader(path, 42).is_err());
+}
