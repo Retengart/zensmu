@@ -6,8 +6,9 @@ use super::{
     RYZEN_SMU_GITHUB_REPO,
 };
 use crate::error::{Error, Result};
-use std::fs;
+use std::fs::File;
 use std::path::Path;
+use std::process::Command;
 
 pub(super) fn install_via_release_package(
     sysfs_path: &Path,
@@ -106,7 +107,7 @@ pub(super) fn install_via_release_package(
         .unwrap_or("ryzen-smu-dkms.pkg");
 
     let workdir = make_temp_dir("zensmu-driver-pkg")?;
-    let pkg_path = workdir.join(filename);
+    let pkg_path = workdir.path().join(filename);
     let pkg_path_str = pkg_path.display().to_string();
 
     let mut notes = vec![format!("Downloaded {pkg_url}")];
@@ -211,7 +212,7 @@ pub(super) fn install_via_release_package(
         Ok(())
     })();
 
-    let _ = fs::remove_dir_all(&workdir);
+    drop(workdir);
     result?;
 
     let after = inspect_driver_status(sysfs_path);
@@ -290,7 +291,14 @@ pub fn parse_sha256_for_filename(sums_txt: &str, filename: &str) -> Option<Strin
 }
 
 fn compute_sha256_via_tool(path: &Path) -> Result<String> {
-    let out = run_cmd("sha256sum", &[&path.display().to_string()], &[])?;
+    let input = File::open(path).map_err(|error| crate::safety::map_io_err(path, error))?;
+    let out = Command::new("sha256sum")
+        .stdin(input)
+        .output()
+        .map_err(|source| Error::Io {
+            path: "sha256sum".into(),
+            source,
+        })?;
     if !out.status.success() {
         return Err(Error::InvalidInput(format!(
             "sha256sum failed on {}: {}",
@@ -305,4 +313,20 @@ fn compute_sha256_via_tool(path: &Path) -> Result<String> {
         .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
         .map(|h| h.to_ascii_lowercase())
         .ok_or_else(|| Error::InvalidInput("unexpected sha256sum output".to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_checksum_is_independent_of_filename_escaping() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("package\\copy\n.deb");
+        std::fs::write(&path, b"abc").unwrap();
+        assert_eq!(
+            compute_sha256_via_tool(&path).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        );
+    }
 }

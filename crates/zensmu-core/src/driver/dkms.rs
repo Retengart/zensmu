@@ -843,7 +843,7 @@ pub(super) fn install_via_dkms(
     ensure_command_available("gcc", "install `gcc` / C compiler first")?;
     ensure_command_available("dkms", "install `dkms` and kernel headers first")?;
 
-    let mut temp_dir: Option<PathBuf> = None;
+    let mut temp_dir = None;
 
     let result = (|| -> Result<String> {
         let (src_dir, smu_ver) = if use_bundled {
@@ -855,7 +855,7 @@ pub(super) fn install_via_dkms(
             (bundled_dir.to_path_buf(), ver)
         } else {
             let workdir = make_temp_dir("zensmu-driver-src")?;
-            let clone_dir = workdir.join("ryzen_smu");
+            let clone_dir = workdir.path().join("ryzen_smu");
             let clone_str = clone_dir.display().to_string();
             temp_dir = Some(workdir);
 
@@ -989,9 +989,7 @@ pub(super) fn install_via_dkms(
         Ok(smu_ver)
     })();
 
-    if let Some(dir) = temp_dir {
-        let _ = fs::remove_dir_all(&dir);
-    }
+    drop(temp_dir);
     let smu_ver = result?;
 
     let after = inspect_driver_status(sysfs_path);
