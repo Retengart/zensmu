@@ -52,13 +52,10 @@ pub(super) fn render_persistence_card(
                 ui.label(RichText::new("Boot & Resume Persistence (systemd)").strong());
                 if status.boot_guard_tripped {
                     tinted_pill(ui, "GUARD TRIPPED", ACCENT_CRIMSON, PILL_ALPHA_CRIMSON);
-                } else if status.service_enabled
-                    && status.active_profile_exists
-                    && status.active_profile_valid != Some(false)
-                {
-                    tinted_pill(ui, "ACTIVE", ACCENT_EMERALD, PILL_ALPHA_EMERALD);
+                } else if status.service_enabled {
+                    tinted_pill(ui, "BOOT ENABLED", ACCENT_EMERALD, PILL_ALPHA_EMERALD);
                 } else {
-                    muted_pill(ui, "INACTIVE");
+                    muted_pill(ui, "BOOT DISABLED");
                 }
             },
             |ui| {
@@ -167,7 +164,11 @@ pub(super) fn render_persistence_card(
                 );
                 if status.resume_hook_installed {
                     ui.label(
-                        RichText::new("Installed")
+                        RichText::new(if status.active_profile_exists {
+                            "Installed · active profile present"
+                        } else {
+                            "Installed · no active profile"
+                        })
                             .small()
                             .strong()
                             .color(ACCENT_EMERALD),

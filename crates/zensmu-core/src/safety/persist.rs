@@ -83,7 +83,17 @@ pub fn read_persist_status(
                         }
                     }
                 } else {
-                    active_profile_valid = Some(true);
+                    match prof.validate_for(
+                        prof.target.codename,
+                        prof.target.physical_cores.unwrap_or(usize::MAX),
+                        true,
+                    ) {
+                        Ok(()) => active_profile_valid = None,
+                        Err(error) => {
+                            active_profile_valid = Some(false);
+                            active_profile_error = Some(error.to_string());
+                        }
+                    }
                 }
             }
             Err(e) => {
@@ -149,15 +159,24 @@ fn query_systemd_enabled(service: &str) -> (bool, String) {
 
 /// Ensure `/etc/modules-load.d/ryzen_smu.conf` contains `ryzen_smu` (idempotent, atomic).
 pub fn ensure_modules_load_conf(path: &Path) -> Result<bool> {
-    if let Ok(existing) = fs::read_to_string(path) {
-        if existing.lines().any(|l| l.trim() == "ryzen_smu") {
-            return Ok(false);
+    let mut contents = match fs::read(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            b"# Autoload AMD Ryzen SMU driver for zensmu\n".to_vec()
         }
+        Err(error) => return Err(crate::safety::map_io_err(path, error)),
+    };
+    if contents
+        .split(|&b| b == b'\n')
+        .any(|line| line.trim_ascii() == b"ryzen_smu")
+    {
+        return Ok(false);
     }
-    write_atomic(
-        path,
-        b"# Autoload AMD Ryzen SMU driver for zensmu\nryzen_smu\n",
-    )?;
+    if !contents.is_empty() && !contents.ends_with(b"\n") {
+        contents.push(b'\n');
+    }
+    contents.extend_from_slice(b"ryzen_smu\n");
+    write_atomic(path, &contents)?;
     Ok(true)
 }
 
@@ -408,6 +427,36 @@ mod tests {
     use super::*;
     use crate::config::profile::{CoProfile, ProfileTarget, PROFILE_SCHEMA_VERSION};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn autoload_preserves_existing_entries_and_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ryzen_smu.conf");
+        fs::write(&path, "# local modules\nother_module").unwrap();
+        assert!(ensure_modules_load_conf(&path).unwrap());
+        assert!(!ensure_modules_load_conf(&path).unwrap());
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            "# local modules\nother_module\nryzen_smu\n"
+        );
+    }
+
+    #[test]
+    fn status_without_driver_rejects_an_unsupported_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = PersistPaths {
+            active_profile: dir.path().join("active.toml"),
+            ..PersistPaths::default()
+        };
+        fs::write(
+            &paths.active_profile,
+            "schema=900\n[target]\ncodename='phoenix'",
+        )
+        .unwrap();
+        let status = read_persist_status(&paths, None, None);
+        assert_eq!(status.active_profile_valid, Some(false));
+        assert!(status.active_profile_error.unwrap().contains("schema"));
+    }
 
     #[test]
     fn persist_profile_writes_active_toml_and_modules_load() {

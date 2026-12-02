@@ -24,6 +24,42 @@ use std::fmt;
 pub use format::format_sweep_markdown;
 pub use runner::run_undervolt_sweep;
 
+/// Finish a sweep before reporting its result. Even keep-last-passed needs a
+/// recovery plan when the first step fails or the selected CO cannot be applied.
+pub fn finish_sweep(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    report: &mut SweepReport,
+    keep_last_passed: bool,
+    allow_extreme: bool,
+    rollback: &crate::session::ConfirmationRollback,
+) {
+    let keep_error = match report.last_passed_co.filter(|_| keep_last_passed) {
+        Some(co) => match co::set_co_all(transport, hw, co, allow_extreme, false) {
+            Ok(_) => {
+                report.restored_state = Some(format!("kept deepest passing CO {co:+}"));
+                return;
+            }
+            Err(error) => {
+                report.passed = false;
+                Some(format!("failed to apply CO {co:+}: {error}"))
+            }
+        },
+        None => None,
+    };
+    let restore = match rollback.restore(transport, hw) {
+        Ok(()) => "restored pre-sweep CPU Curve Optimizer settings".to_owned(),
+        Err(error) => {
+            report.passed = false;
+            format!("failed to restore pre-sweep CPU Curve Optimizer settings: {error}")
+        }
+    };
+    report.restored_state = Some(match keep_error {
+        Some(error) => format!("{error}; {restore}"),
+        None => restore,
+    });
+}
+
 /// Maximum number of CO steps allowed in a single sweep run.
 pub const MAX_SWEEP_STEPS: usize = 64;
 /// Default built-in all-core stress duration per CO step (seconds).

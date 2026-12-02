@@ -15,10 +15,7 @@ use zensmu_core::bench::sweep::{
 };
 use zensmu_core::bench::{run_core_cycler, BenchConfig, BenchProgress, BenchReport, BenchWorkload};
 use zensmu_core::hw::identity::HardwareContext;
-use zensmu_core::ops::co;
-use zensmu_core::safety::snapshot::SmuStateSnapshot;
 use zensmu_core::session;
-use zensmu_core::transport::sysfs::SysfsTransport;
 use zensmu_core::transport::SmuTransport;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +48,7 @@ pub(super) enum TuiBenchMsg {
 }
 
 pub(super) struct TuiBenchState {
+    worker: Option<thread::JoinHandle<()>>,
     pub(super) mode: TuiTestMode,
     pub(super) running: bool,
     pub(super) workload: BenchWorkload,
@@ -89,6 +87,7 @@ impl Default for TuiBenchState {
             sweep_cooldown_secs: DEFAULT_SWEEP_COOLDOWN_SECS,
             keep_last_passed: false,
             core_progress: None,
+            worker: None,
             core_report: None,
             sweep_progress: None,
             sweep_report: None,
@@ -102,6 +101,18 @@ impl Default for TuiBenchState {
 }
 
 impl TuiBenchState {
+    pub(super) fn stop_and_join(&mut self) -> zensmu_core::Result<()> {
+        self.stop_flag.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            worker.join().map_err(|_| {
+                zensmu_core::Error::InvalidInput(
+                    "test worker panicked; could not confirm recovery".into(),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
     /// Return `(preset_name, co_steps)` for the currently selected sweep preset.
     pub(super) fn sweep_preset(&self, hw: &HardwareContext) -> (&'static str, Vec<i32>) {
         match self.sweep_preset_idx % 4 {
@@ -117,6 +128,12 @@ impl TuiBenchState {
             }
             _ => ("Deep (extreme)", vec![0, -15, -25, -30, -35, -40]),
         }
+    }
+}
+
+impl Drop for TuiBenchState {
+    fn drop(&mut self) {
+        let _ = self.stop_and_join();
     }
 }
 
@@ -277,12 +294,13 @@ impl App {
         let stop_bg = Arc::clone(&stop_flag);
         let (tx, rx) = mpsc::channel();
 
+        let worker_transport = self.worker_transport.clone();
         let spawned = thread::Builder::new()
             .name("zensmu-tui-bench".into())
             .spawn(move || {
-                let transport = SysfsTransport::default();
+                let transport = worker_transport.as_ref();
                 let tx_prog = tx.clone();
-                let res = run_core_cycler(&transport, &hw_clone, &cfg, &stop_bg, |p| {
+                let res = run_core_cycler(transport, &hw_clone, &cfg, &stop_bg, |p| {
                     let _ = tx_prog.send(TuiBenchMsg::CoreProgress(p.clone()));
                 })
                 .map_err(|e| e.to_string());
@@ -290,7 +308,8 @@ impl App {
             });
 
         match spawned {
-            Ok(_) => {
+            Ok(worker) => {
+                self.bench.worker = Some(worker);
                 self.bench.running = true;
                 self.bench.core_progress = None;
                 self.bench.core_report = None;
@@ -381,60 +400,49 @@ impl App {
         if self.bench.running {
             return;
         }
-        let pre_snap: Option<SmuStateSnapshot> = session::capture_snapshot(transport, hw).ok();
-        if let Some(ref snap) = pre_snap {
-            let _ = self.snapshot_store.ensure_boot_baseline(snap);
-            let _ = self.snapshot_store.save_last_state(snap);
-        }
+        let preparation = (|| {
+            let planned = sweep::validate_sweep_config(transport, &config, hw)?;
+            let snapshot = session::capture_snapshot(transport, hw)?;
+            let rollback = session::ConfirmationRollback::plan(hw, &snapshot, &planned)?;
+            let _ = self.snapshot_store.ensure_boot_baseline(&snapshot);
+            let _ = self.snapshot_store.save_last_state(&snapshot);
+            Ok::<_, zensmu_core::Error>(rollback)
+        })();
+        let rollback = match preparation {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.set_flash_kind(
+                    format!("Sweep cannot be restored: {error}"),
+                    FlashKind::Error,
+                );
+                return;
+            }
+        };
 
         let hw_clone = hw.clone();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop_flag);
         let (tx, rx) = mpsc::channel();
 
+        let worker_transport = self.worker_transport.clone();
         let spawned = thread::Builder::new()
             .name("zensmu-tui-sweep".into())
             .spawn(move || {
-                let bg_transport = SysfsTransport::default();
+                let bg_transport = worker_transport.as_ref();
                 let tx_prog = tx.clone();
                 let res =
-                    sweep::run_undervolt_sweep(&bg_transport, &hw_clone, &config, &stop_bg, |p| {
+                    sweep::run_undervolt_sweep(bg_transport, &hw_clone, &config, &stop_bg, |p| {
                         let _ = tx_prog.send(TuiBenchMsg::SweepProgress(p.clone()));
                     })
                     .map(|mut report| {
-                        let restored_note = if keep_last_passed {
-                            if let Some(best_co) = report.last_passed_co {
-                                match co::set_co_all(
-                                    &bg_transport,
-                                    &hw_clone,
-                                    best_co,
-                                    config.allow_extreme,
-                                    false,
-                                ) {
-                                    Ok(_) => format!(
-                                        "kept deepest passing CO {best_co:+} (--keep-last-passed)"
-                                    ),
-                                    Err(err) => {
-                                        let fb = restore_tui_pre_sweep(
-                                            &bg_transport,
-                                            &hw_clone,
-                                            pre_snap.as_ref(),
-                                        );
-                                        format!("failed to apply CO {best_co:+} ({err}); {fb}")
-                                    }
-                                }
-                            } else {
-                                let fb = restore_tui_pre_sweep(
-                                    &bg_transport,
-                                    &hw_clone,
-                                    pre_snap.as_ref(),
-                                );
-                                format!("no passing step to keep; {fb}")
-                            }
-                        } else {
-                            restore_tui_pre_sweep(&bg_transport, &hw_clone, pre_snap.as_ref())
-                        };
-                        report.restored_state = Some(restored_note);
+                        sweep::finish_sweep(
+                            bg_transport,
+                            &hw_clone,
+                            &mut report,
+                            keep_last_passed,
+                            config.allow_extreme,
+                            &rollback,
+                        );
                         report
                     })
                     .map_err(|e| e.to_string());
@@ -442,7 +450,8 @@ impl App {
             });
 
         match spawned {
-            Ok(_) => {
+            Ok(worker) => {
+                self.bench.worker = Some(worker);
                 self.bench.running = true;
                 self.bench.sweep_progress = None;
                 self.bench.sweep_report = None;
@@ -622,19 +631,5 @@ impl App {
             self.refresh_mailbox(transport, hw);
             self.poll_telemetry(transport, hw);
         }
-    }
-}
-
-fn restore_tui_pre_sweep(
-    transport: &dyn SmuTransport,
-    hw: &HardwareContext,
-    pre_snap: Option<&SmuStateSnapshot>,
-) -> String {
-    match pre_snap {
-        Some(snap) => match session::apply_snapshot(transport, hw, snap, true, false) {
-            Ok(ops) => format!("restored pre-sweep SMU snapshot ({} op(s))", ops.len()),
-            Err(err) => format!("WARNING: failed to restore pre-sweep snapshot: {err}"),
-        },
-        None => "no pre-sweep snapshot captured".into(),
     }
 }

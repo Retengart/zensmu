@@ -635,3 +635,87 @@ fn tune_first_write_shows_disclaimer_and_persists_ack() {
     app.handle_key(press('y'), &transport, &hw);
     assert!(app.disclaimer_modal.is_none());
 }
+
+#[test]
+fn closing_sweep_joins_workload_and_restores_the_configured_transport() {
+    use std::{
+        sync::Arc,
+        thread,
+        time::{Duration, Instant},
+    };
+    use zensmu_core::{
+        bench::sweep::{SweepConfig, SweepWorkload},
+        safety::persist::PersistPaths,
+    };
+    let (mock, hw) = mock_9700x();
+    let mock = Arc::new(mock);
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("chosen-state");
+    let guard_path = temp.path().join("chosen-guard");
+    let paths = PersistPaths {
+        guard_path: guard_path.clone(),
+        ..Default::default()
+    };
+    let mut app = App::with_runtime(100, mock.clone(), SnapshotStore::new(state.clone()), paths);
+    assert_eq!(app.persist_paths.guard_path, guard_path);
+    let marker = temp.path().join("workload-started");
+    let command = SweepWorkload::Command {
+        program: "sh".into(),
+        args: vec![
+            "-c".into(),
+            "touch \"$1\"; sleep 15 & wait".into(),
+            "sweep".into(),
+            marker.display().to_string(),
+        ],
+    };
+    let cfg = SweepConfig {
+        steps: vec![-5],
+        workload: command,
+        sample_interval_ms: 100,
+        cooldown_secs: 0,
+        allow_extreme: false,
+        inherit_cmd_output: false,
+    };
+    app.start_undervolt_sweep(mock.as_ref(), &hw, cfg, false);
+    assert!(app.bench.running, "{:?}", app.status_flash);
+    let start = Instant::now();
+    while !marker.is_file() && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(marker.is_file());
+    assert_eq!(co::get_co(mock.as_ref(), &hw).unwrap().cores[0].margin, -5);
+    let start = Instant::now();
+    drop(app);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(state.join("last-state.json").is_file());
+    assert_eq!(co::get_co(mock.as_ref(), &hw).unwrap().cores[0].margin, 0);
+}
+
+#[test]
+fn sweep_refuses_to_mutate_if_cpu_curve_cannot_be_restored() {
+    use zensmu_core::bench::sweep::{SweepConfig, SweepWorkload};
+    let mock = MockTransport::phoenix_apu();
+    let mut hw = detect_hardware(&mock, false).unwrap();
+    hw.codename = Codename::StrixPoint;
+    hw.capabilities = capabilities_for(hw.codename).unwrap();
+    let cfg = SweepConfig {
+        steps: vec![-5],
+        workload: SweepWorkload::Command {
+            program: "true".into(),
+            args: vec![],
+        },
+        sample_interval_ms: 100,
+        cooldown_secs: 0,
+        allow_extreme: false,
+        inherit_cmd_output: false,
+    };
+    let mut app = App::new(100);
+    app.start_undervolt_sweep(&mock, &hw, cfg, false);
+    assert!(!app.bench.running);
+    let op = hw.capabilities.set_co_all_cores.unwrap().primary;
+    assert!(!mock
+        .history()
+        .iter()
+        .any(|entry| entry.mailbox == op.mailbox && entry.opcode == op.opcode));
+    assert!(app.status_flash.unwrap().0.contains("cannot be restored"));
+}

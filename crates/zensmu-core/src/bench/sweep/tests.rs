@@ -241,3 +241,44 @@ fn format_sweep_markdown_renders_comparison_table() {
     assert!(md.contains("| -30 | pass | 77.0 / 76.7 °C | 5202 MHz | 199.5 / 194.0 W | 60.0s | 0 |"));
     assert!(md.contains("Deepest passing CO:** `-30`"));
 }
+
+#[test]
+fn successful_workload_does_not_mask_failed_recovery() {
+    use crate::{
+        session::{capture_snapshot, ConfirmationRollback},
+        SmuStatus,
+    };
+    let mock = MockTransport::granite_ridge_9700x();
+    let hw = mock_hw(Codename::GraniteRidge, &mock);
+    let config = SweepConfig {
+        steps: vec![-5],
+        workload: SweepWorkload::Command {
+            program: "true".into(),
+            args: vec![],
+        },
+        sample_interval_ms: 100,
+        cooldown_secs: 0,
+        allow_extreme: false,
+        inherit_cmd_output: false,
+    };
+    let before = capture_snapshot(&mock, &hw).unwrap();
+    let planned = validate_sweep_config(&mock, &config, &hw).unwrap();
+    let rollback = ConfirmationRollback::plan(&hw, &before, &planned).unwrap();
+    let mut report = run_undervolt_sweep(
+        &mock,
+        &hw,
+        &config,
+        &Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .unwrap();
+    assert!(report.passed);
+    let restore_op = hw.capabilities.set_co_per_core.unwrap();
+    mock.set_reject_opcode(restore_op.primary.opcode, SmuStatus::Failed);
+    if let Some(fallback) = restore_op.fallback {
+        mock.set_reject_opcode(fallback.opcode, SmuStatus::Failed);
+    }
+    finish_sweep(&mock, &hw, &mut report, false, false, &rollback);
+    assert!(!report.passed);
+    assert!(report.restored_state.unwrap().contains("failed to restore"));
+}

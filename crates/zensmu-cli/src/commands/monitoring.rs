@@ -75,7 +75,7 @@ pub struct RecordCommand {
     #[arg(long, default_value_t = 5, value_name = "N")]
     pub rotate: usize,
 
-    /// Append to an existing file without duplicating the CSV header
+    /// Append to CSV or JSONL without duplicating the CSV header
     #[arg(long)]
     pub append: bool,
 

@@ -24,7 +24,6 @@ mod tests;
 use app::App;
 use crossterm::event::{self, Event};
 use render::draw_ui;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use terminal::{tty_io_err, TerminalGuard};
 
@@ -39,17 +38,25 @@ pub(super) const UNPRIV_MAILBOX_NOTE: &str =
     "Run with sudo for Curve Optimizer / Shaper / PBO mailbox readback";
 
 // ---------------------------------------------------------------------------
-// Public entrypoint (FROZEN SIGNATURE)
+// TUI entrypoint
 // ---------------------------------------------------------------------------
 
 /// Launch the interactive `btop`/`htop`-inspired `zensmu top` live TUI.
 pub fn run_tui(
-    transport: &dyn zensmu_core::transport::SmuTransport,
+    runtime_transport: std::sync::Arc<dyn zensmu_core::transport::SmuTransport>,
     hw: &zensmu_core::hw::identity::HardwareContext,
     interval_ms: u64,
+    snapshot_store: zensmu_core::safety::snapshot::SnapshotStore,
+    persist_paths: zensmu_core::safety::persist::PersistPaths,
 ) -> zensmu_core::Result<()> {
     let mut guard = TerminalGuard::new()?;
-    let mut app = App::new(interval_ms);
+    let mut app = App::with_runtime(
+        interval_ms,
+        runtime_transport.clone(),
+        snapshot_store,
+        persist_paths,
+    );
+    let transport = runtime_transport.as_ref();
 
     // Initial unprivileged PM table read + best-effort mailbox & persistence readback.
     app.poll_telemetry(transport, hw);
@@ -85,7 +92,7 @@ pub fn run_tui(
         }
     }
 
-    app.bench.stop_flag.store(true, Ordering::Relaxed);
+    app.bench.stop_and_join()?;
     if let Some(mut rec) = app.recorder.take() {
         let _ = rec.flush();
     }

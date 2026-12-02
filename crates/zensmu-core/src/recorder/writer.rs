@@ -46,6 +46,11 @@ pub struct TelemetryRecorder {
 impl TelemetryRecorder {
     /// Open or create a telemetry recording according to `config`.
     pub fn open(config: RecordConfig) -> Result<Self> {
+        if config.format == RecordFormat::Pts && config.append {
+            return Err(Error::InvalidInput(
+                "PTS XML does not support append; choose a new output file or use CSV/JSONL".into(),
+            ));
+        }
         if let Some(parent) = config.path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent).map_err(|e| map_io_err(parent, e))?;
         }
@@ -133,14 +138,20 @@ impl TelemetryRecorder {
                 ref mut samples,
                 ref mut dirty,
             } => {
-                if samples.len() < MAX_PTS_IN_MEMORY_SAMPLES {
-                    samples.push(RecordedSample {
-                        timestamp_unix_ms,
-                        timestamp_iso,
-                        tag: self.config.tag.clone(),
-                        telemetry: snap.clone(),
-                    });
+                if samples.len() >= MAX_PTS_IN_MEMORY_SAMPLES {
+                    if *dirty {
+                        self.flush()?;
+                    }
+                    return Err(Error::InvalidInput(format!(
+                        "PTS recording reached its limit of {MAX_PTS_IN_MEMORY_SAMPLES} samples"
+                    )));
                 }
+                samples.push(RecordedSample {
+                    timestamp_unix_ms,
+                    timestamp_iso,
+                    tag: self.config.tag.clone(),
+                    telemetry: snap.clone(),
+                });
                 *dirty = true;
                 self.samples_written = self.samples_written.saturating_add(1);
                 Ok(())
