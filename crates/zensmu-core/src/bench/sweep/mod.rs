@@ -26,6 +26,7 @@ pub use runner::run_undervolt_sweep;
 
 /// Finish a sweep before reporting its result. Even keep-last-passed needs a
 /// recovery plan when the first step fails or the selected CO cannot be applied.
+/// Returns whether this final operation succeeded, independently of workload results.
 pub fn finish_sweep(
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
@@ -33,12 +34,12 @@ pub fn finish_sweep(
     keep_last_passed: bool,
     allow_extreme: bool,
     rollback: &crate::session::ConfirmationRollback,
-) {
+) -> bool {
     let keep_error = match report.last_passed_co.filter(|_| keep_last_passed) {
         Some(co) => match co::set_co_all(transport, hw, co, allow_extreme, false) {
             Ok(_) => {
                 report.restored_state = Some(format!("kept deepest passing CO {co:+}"));
-                return;
+                return true;
             }
             Err(error) => {
                 report.passed = false;
@@ -47,7 +48,9 @@ pub fn finish_sweep(
         },
         None => None,
     };
-    let restore = match rollback.restore(transport, hw) {
+    let result = rollback.restore(transport, hw);
+    let completed = keep_error.is_none() && result.is_ok();
+    let restore = match result {
         Ok(()) => "restored pre-sweep CPU Curve Optimizer settings".to_owned(),
         Err(error) => {
             report.passed = false;
@@ -58,6 +61,7 @@ pub fn finish_sweep(
         Some(error) => format!("{error}; {restore}"),
         None => restore,
     });
+    completed
 }
 
 /// Maximum number of CO steps allowed in a single sweep run.
@@ -362,6 +366,10 @@ pub fn validate_sweep_config(
     config: &SweepConfig,
     hw: &HardwareContext,
 ) -> Result<Vec<PlannedOp>> {
+    if config.inherit_cmd_output && !matches!(config.workload, SweepWorkload::BuiltIn { .. }) {
+        runner::check_inherited_terminal(libc::STDOUT_FILENO)?;
+        runner::check_inherited_terminal(libc::STDERR_FILENO)?;
+    }
     if config.steps.is_empty() || config.steps.len() > MAX_SWEEP_STEPS {
         return Err(Error::OutOfBounds {
             field: "steps".into(),

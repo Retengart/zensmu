@@ -638,6 +638,15 @@ fn tune_first_write_shows_disclaimer_and_persists_ack() {
 
 #[test]
 fn closing_sweep_joins_workload_and_restores_the_configured_transport() {
+    check_closing_sweep(false);
+}
+
+#[test]
+fn closing_sweep_reports_failed_recovery_even_when_cancelled() {
+    check_closing_sweep(true);
+}
+
+fn check_closing_sweep(reject_recovery: bool) {
     use std::{
         sync::Arc,
         thread,
@@ -663,7 +672,7 @@ fn closing_sweep_joins_workload_and_restores_the_configured_transport() {
         program: "sh".into(),
         args: vec![
             "-c".into(),
-            "touch \"$1\"; sleep 15 & wait".into(),
+            r#"sleep 15 & printf '%s\n' "$!" > "$1.tmp"; mv "$1.tmp" "$1"; wait"#.into(),
             "sweep".into(),
             marker.display().to_string(),
         ],
@@ -684,11 +693,46 @@ fn closing_sweep_joins_workload_and_restores_the_configured_transport() {
     }
     assert!(marker.is_file());
     assert_eq!(co::get_co(mock.as_ref(), &hw).unwrap().cores[0].margin, -5);
+    let pid: u32 = std::fs::read_to_string(&marker)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let descendant_running = || match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // A killed descendant can remain a zombie until the system reaper collects it.
+        Ok(stat) => !matches!(stat.rsplit_once(") ").unwrap().1.as_bytes()[0], b'Z' | b'X'),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => panic!("could not read workload state: {error}"),
+    };
+    assert!(descendant_running());
+    if reject_recovery {
+        let setter = hw.capabilities.set_co_per_core.unwrap();
+        mock.set_reject_opcode(setter.primary.opcode, SmuStatus::Failed);
+        if let Some(fallback) = setter.fallback {
+            mock.set_reject_opcode(fallback.opcode, SmuStatus::Failed);
+        }
+    }
+
     let start = Instant::now();
-    drop(app);
+    let result = app.bench.stop_and_join();
+    if reject_recovery {
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("failed to restore"));
+    } else {
+        result.unwrap();
+    }
+    while descendant_running() && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!descendant_running());
     assert!(start.elapsed() < Duration::from_secs(5));
     assert!(state.join("last-state.json").is_file());
-    assert_eq!(co::get_co(mock.as_ref(), &hw).unwrap().cores[0].margin, 0);
+    assert_eq!(
+        co::get_co(mock.as_ref(), &hw).unwrap().cores[0].margin,
+        if reject_recovery { -5 } else { 0 }
+    );
 }
 
 #[test]
@@ -697,6 +741,7 @@ fn sweep_refuses_to_mutate_if_cpu_curve_cannot_be_restored() {
     let mock = MockTransport::phoenix_apu();
     let mut hw = detect_hardware(&mock, false).unwrap();
     hw.codename = Codename::StrixPoint;
+    hw.topology = CpuTopology::synthetic(1, 8, 2);
     hw.capabilities = capabilities_for(hw.codename).unwrap();
     let cfg = SweepConfig {
         steps: vec![-5],
@@ -709,6 +754,7 @@ fn sweep_refuses_to_mutate_if_cpu_curve_cannot_be_restored() {
         allow_extreme: false,
         inherit_cmd_output: false,
     };
+    zensmu_core::bench::sweep::validate_sweep_config(&mock, &cfg, &hw).unwrap();
     let mut app = App::new(100);
     app.start_undervolt_sweep(&mock, &hw, cfg, false);
     assert!(!app.bench.running);
@@ -717,5 +763,9 @@ fn sweep_refuses_to_mutate_if_cpu_curve_cannot_be_restored() {
         .history()
         .iter()
         .any(|entry| entry.mailbox == op.mailbox && entry.opcode == op.opcode));
-    assert!(app.status_flash.unwrap().0.contains("cannot be restored"));
+    assert!(app
+        .status_flash
+        .unwrap()
+        .0
+        .contains("no restorable original value"));
 }

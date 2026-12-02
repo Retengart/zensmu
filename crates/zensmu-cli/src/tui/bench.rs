@@ -45,6 +45,7 @@ pub(super) enum TuiBenchMsg {
     CoreFinished(Result<BenchReport, String>),
     SweepProgress(SweepProgress),
     SweepFinished(Result<SweepReport, String>),
+    SweepRecoveryFailed(SweepReport),
 }
 
 pub(super) struct TuiBenchState {
@@ -109,6 +110,22 @@ impl TuiBenchState {
                     "test worker panicked; could not confirm recovery".into(),
                 )
             })?;
+        }
+        if let Some(rx) = self.rx.take() {
+            for event in rx.try_iter() {
+                let error = match event {
+                    TuiBenchMsg::SweepRecoveryFailed(report) => Some(
+                        report
+                            .restored_state
+                            .unwrap_or_else(|| "Sweep recovery failed".into()),
+                    ),
+                    TuiBenchMsg::SweepFinished(Err(error)) => Some(error),
+                    _ => None,
+                };
+                if let Some(error) = error {
+                    return Err(zensmu_core::Error::InvalidInput(error));
+                }
+            }
         }
         Ok(())
     }
@@ -430,23 +447,28 @@ impl App {
             .spawn(move || {
                 let bg_transport = worker_transport.as_ref();
                 let tx_prog = tx.clone();
-                let res =
+                let result =
                     sweep::run_undervolt_sweep(bg_transport, &hw_clone, &config, &stop_bg, |p| {
                         let _ = tx_prog.send(TuiBenchMsg::SweepProgress(p.clone()));
-                    })
-                    .map(|mut report| {
-                        sweep::finish_sweep(
+                    });
+                let event = match result {
+                    Ok(mut report) => {
+                        if sweep::finish_sweep(
                             bg_transport,
                             &hw_clone,
                             &mut report,
                             keep_last_passed,
                             config.allow_extreme,
                             &rollback,
-                        );
-                        report
-                    })
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(TuiBenchMsg::SweepFinished(res));
+                        ) {
+                            TuiBenchMsg::SweepFinished(Ok(report))
+                        } else {
+                            TuiBenchMsg::SweepRecoveryFailed(report)
+                        }
+                    }
+                    Err(error) => TuiBenchMsg::SweepFinished(Err(error.to_string())),
+                };
+                let _ = tx.send(event);
             });
 
         match spawned {
@@ -605,6 +627,19 @@ impl App {
                     };
                     self.bench.sweep_report = Some(report);
                     self.set_flash_kind(msg, kind);
+                }
+                TuiBenchMsg::SweepRecoveryFailed(report) => {
+                    let error = report
+                        .restored_state
+                        .clone()
+                        .unwrap_or_else(|| "Sweep recovery failed".into());
+                    self.bench.running = false;
+                    self.bench.sweep_progress = None;
+                    self.bench.rx = None;
+                    self.bench.error = Some(error.clone());
+                    self.bench.sweep_report = Some(report);
+                    refresh_after_sweep = true;
+                    self.set_flash_kind(error, FlashKind::Error);
                 }
                 TuiBenchMsg::SweepFinished(Err(err)) => {
                     self.bench.running = false;

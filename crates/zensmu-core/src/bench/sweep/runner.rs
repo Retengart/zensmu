@@ -362,6 +362,29 @@ where
     }
 }
 
+/// A workload runs in its own process group. Its writes to a controlling
+/// terminal with TOSTOP enabled would suspend it until the sweep is cancelled.
+pub(super) fn check_inherited_terminal(fd: std::os::fd::RawFd) -> Result<()> {
+    // SAFETY: tcgetpgrp checks whether this descriptor is a controlling terminal.
+    if unsafe { libc::tcgetpgrp(fd) } < 0 {
+        return Ok(());
+    }
+    let mut modes = std::mem::MaybeUninit::uninit();
+    // SAFETY: tcgetattr initializes modes on success.
+    if unsafe { libc::tcgetattr(fd, modes.as_mut_ptr()) } != 0 {
+        return Err(crate::Error::Io {
+            path: "inherited workload terminal".into(),
+            source: io::Error::last_os_error(),
+        });
+    }
+    if unsafe { modes.assume_init() }.c_lflag & libc::TOSTOP != 0 {
+        return Err(crate::Error::InvalidInput(
+            "the terminal uses TOSTOP; omit --show-cmd-output to run the sweep with captured output".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn spawn_pipe_drain<R: Read + AsRawFd + Send + 'static>(
     mut reader: R,
     done: Arc<AtomicBool>,

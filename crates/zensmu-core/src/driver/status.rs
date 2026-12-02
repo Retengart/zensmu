@@ -4,7 +4,7 @@ use super::distro::{
 use super::dkms::{find_managed_dkms_versions, kernel_headers_exist};
 use super::lockdown::detect_secure_boot;
 use super::{DriverStatus, BUNDLED_DKMS_SRC_DIR};
-use crate::safety::persist::DEFAULT_MODULES_LOAD_PATH;
+use crate::safety::persist::{modules_load_configured, DEFAULT_MODULES_LOAD_PATH};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -36,9 +36,7 @@ pub fn inspect_driver_status(sysfs_path: &Path) -> DriverStatus {
     let bundled_dkms_available = Path::new(BUNDLED_DKMS_SRC_DIR).join("dkms.conf").is_file();
     let zensmu_managed_dkms = !find_managed_dkms_versions(Path::new("/usr/src")).is_empty();
 
-    let autoload_configured = fs::read_to_string(DEFAULT_MODULES_LOAD_PATH)
-        .map(|s| s.lines().any(|l| l.trim() == "ryzen_smu"))
-        .unwrap_or(false);
+    let autoload_configured = modules_load_configured(Path::new(DEFAULT_MODULES_LOAD_PATH));
 
     let kernel_release = read_kernel_release();
     let kernel_headers_installed = kernel_headers_exist(&kernel_release);

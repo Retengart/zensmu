@@ -278,7 +278,92 @@ fn successful_workload_does_not_mask_failed_recovery() {
     if let Some(fallback) = restore_op.fallback {
         mock.set_reject_opcode(fallback.opcode, SmuStatus::Failed);
     }
-    finish_sweep(&mock, &hw, &mut report, false, false, &rollback);
+    assert!(!finish_sweep(
+        &mock,
+        &hw,
+        &mut report,
+        false,
+        false,
+        &rollback
+    ));
     assert!(!report.passed);
     assert!(report.restored_state.unwrap().contains("failed to restore"));
+}
+
+#[test]
+fn inherited_tostop_terminal_rejects_external_sweep_before_any_write() {
+    use std::{
+        fs::File,
+        io,
+        mem::MaybeUninit,
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::process::CommandExt,
+        },
+        process::Command,
+    };
+
+    const CHILD: &str = "ZENSMU_TEST_INHERITED_TOSTOP";
+    if std::env::var_os(CHILD).is_some() {
+        let mock = MockTransport::granite_ridge_9700x();
+        let hw = mock_hw(Codename::GraniteRidge, &mock);
+        let mut cfg = SweepConfig {
+            steps: vec![-5],
+            workload: SweepWorkload::Command {
+                program: "true".into(),
+                args: vec![],
+            },
+            sample_interval_ms: 100,
+            cooldown_secs: 0,
+            allow_extreme: false,
+            inherit_cmd_output: true,
+        };
+        let err = run_undervolt_sweep(&mock, &hw, &cfg, &Arc::new(AtomicBool::new(false)), |_| {})
+            .unwrap_err();
+        assert!(err.to_string().contains("TOSTOP"));
+        assert!(mock.history().is_empty());
+        cfg.inherit_cmd_output = false;
+        validate_sweep_config(&mock, &cfg, &hw).unwrap();
+        return;
+    }
+
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: openpty returns two new owned descriptors, with default terminal settings.
+    assert_eq!(
+        unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        },
+        0
+    );
+    let (_master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+    let mut modes = MaybeUninit::uninit();
+    assert_eq!(
+        unsafe { libc::tcgetattr(slave.as_raw_fd(), modes.as_mut_ptr()) },
+        0
+    );
+    let mut modes = unsafe { modes.assume_init() };
+    modes.c_lflag |= libc::TOSTOP;
+    assert_eq!(
+        unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &modes) },
+        0
+    );
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", "bench::sweep::tests::inherited_tostop_terminal_rejects_external_sweep_before_any_write", "--nocapture"])
+        .env(CHILD,"1").stdin(slave.try_clone().unwrap()).stdout(slave);
+    // SAFETY: only session/terminal syscalls run between fork and exec.
+    unsafe {
+        child.pre_exec(|| {
+            if libc::setsid() < 0 || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    assert!(child.status().unwrap().success());
 }

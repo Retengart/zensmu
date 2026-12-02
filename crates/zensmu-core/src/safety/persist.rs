@@ -103,10 +103,7 @@ pub fn read_persist_status(
         }
     }
 
-    let modules_load_configured = fs::read_to_string(&paths.modules_load)
-        .ok()
-        .map(|s| s.lines().any(|l| l.trim() == "ryzen_smu"))
-        .unwrap_or(false);
+    let modules_load_configured = modules_load_configured(&paths.modules_load);
 
     let service_installed = SYSTEM_SERVICE_PATHS.iter().any(|p| Path::new(p).exists());
     let (service_enabled, service_state) = query_systemd_enabled(&paths.service_name);
@@ -166,10 +163,7 @@ pub fn ensure_modules_load_conf(path: &Path) -> Result<bool> {
         }
         Err(error) => return Err(crate::safety::map_io_err(path, error)),
     };
-    if contents
-        .split(|&b| b == b'\n')
-        .any(|line| line.trim_ascii() == b"ryzen_smu")
-    {
+    if contains_ryzen_smu_entry(&contents) {
         return Ok(false);
     }
     if !contents.is_empty() && !contents.ends_with(b"\n") {
@@ -178,6 +172,16 @@ pub fn ensure_modules_load_conf(path: &Path) -> Result<bool> {
     contents.extend_from_slice(b"ryzen_smu\n");
     write_atomic(path, &contents)?;
     Ok(true)
+}
+
+fn contains_ryzen_smu_entry(contents: &[u8]) -> bool {
+    contents
+        .split(|&b| b == b'\n')
+        .any(|line| line.trim_ascii() == b"ryzen_smu")
+}
+
+pub(crate) fn modules_load_configured(path: &Path) -> bool {
+    fs::read(path).is_ok_and(|contents| contains_ryzen_smu_entry(&contents))
 }
 
 /// Validate and save a `Profile` to the active boot persistence path (`/etc/zensmu/active.toml`),
@@ -427,6 +431,22 @@ mod tests {
     use super::*;
     use crate::config::profile::{CoProfile, ProfileTarget, PROFILE_SCHEMA_VERSION};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn non_utf8_comments_do_not_hide_or_duplicate_an_autoload_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ryzen_smu.conf");
+        let original = b"# \xff ryzen_smu\nother_module\n";
+        fs::write(&path, original).unwrap();
+        assert!(!modules_load_configured(&path));
+        assert!(ensure_modules_load_conf(&path).unwrap());
+        assert!(modules_load_configured(&path));
+        assert!(!ensure_modules_load_conf(&path).unwrap());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            [original.as_slice(), b"ryzen_smu\n"].concat()
+        );
+    }
 
     #[test]
     fn autoload_preserves_existing_entries_and_comments() {
