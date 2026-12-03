@@ -368,12 +368,35 @@ fn inherited_tostop_terminal_rejects_external_sweep_before_any_write() {
     assert!(child.status().unwrap().success());
 }
 
-#[test]
-fn a_launcher_must_wait_for_its_workload_before_its_step_can_pass() {
+fn run_external_mock_sweep(workload: SweepWorkload) -> SweepReport {
     use std::{sync::mpsc, thread, time::Duration};
 
     let mock = MockTransport::granite_ridge_9700x();
     let hw = mock_hw(Codename::GraniteRidge, &mock);
+    let config = SweepConfig {
+        steps: vec![-5],
+        workload,
+        sample_interval_ms: 100,
+        cooldown_secs: 0,
+        allow_extreme: false,
+        inherit_cmd_output: false,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let timeout_stop = stop.clone();
+    let (done, receiver) = mpsc::channel();
+    let watchdog = thread::spawn(move || {
+        if receiver.recv_timeout(Duration::from_secs(3)).is_err() {
+            timeout_stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+    });
+    let result = run_undervolt_sweep(&mock, &hw, &config, &stop, |_| {});
+    let _ = done.send(());
+    watchdog.join().unwrap();
+    result.unwrap()
+}
+
+#[test]
+fn a_launcher_must_wait_for_its_workload_before_its_step_can_pass() {
     for (command, expected, issue) in [
         ("true", SweepStepStatus::Passed, ""),
         ("sleep .1 & wait", SweepStepStatus::Passed, ""),
@@ -387,29 +410,15 @@ fn a_launcher_must_wait_for_its_workload_before_its_step_can_pass() {
             SweepStepStatus::FailedCommand,
             "unfinished workload",
         ),
+        (
+            "kill -STOP $$",
+            SweepStepStatus::FailedCommand,
+            "workload stopped on signal",
+        ),
     ] {
-        let config = SweepConfig {
-            steps: vec![-5],
-            workload: SweepWorkload::ShellCommand {
-                command: command.into(),
-            },
-            sample_interval_ms: 100,
-            cooldown_secs: 0,
-            allow_extreme: false,
-            inherit_cmd_output: false,
-        };
-        let stop = Arc::new(AtomicBool::new(false));
-        let timeout_stop = stop.clone();
-        let (done, receiver) = mpsc::channel();
-        let watchdog = thread::spawn(move || {
-            if receiver.recv_timeout(Duration::from_secs(3)).is_err() {
-                timeout_stop.store(true, std::sync::atomic::Ordering::Release);
-            }
+        let report = run_external_mock_sweep(SweepWorkload::ShellCommand {
+            command: command.into(),
         });
-        let result = run_undervolt_sweep(&mock, &hw, &config, &stop, |_| {});
-        let _ = done.send(());
-        watchdog.join().unwrap();
-        let report = result.unwrap();
         assert_eq!(report.results[0].status, expected, "{command}");
         match expected {
             SweepStepStatus::Passed => {
@@ -422,5 +431,97 @@ fn a_launcher_must_wait_for_its_workload_before_its_step_can_pass() {
                 assert!(report.results[0].error.as_deref().unwrap().contains(issue));
             }
         }
+    }
+}
+
+#[test]
+fn an_exited_descendant_does_not_fail_the_sweep() {
+    use std::{mem::MaybeUninit, process::Command};
+
+    const MODE: &str = "ZENSMU_TEST_EXITED_SWEEP_DESCENDANT";
+    const TEST: &str = "bench::sweep::tests::an_exited_descendant_does_not_fail_the_sweep";
+    let executable = std::env::current_exe().unwrap();
+    match std::env::var(MODE).as_deref() {
+        Ok("launcher") => {
+            // SAFETY: the forked child calls only the async-signal-safe _exit.
+            let child = unsafe { libc::fork() };
+            if child == 0 {
+                unsafe { libc::_exit(0) };
+            }
+            assert!(child > 0);
+            let mut info = MaybeUninit::zeroed();
+            // Wait for the workload to finish without reaping it.
+            assert_eq!(
+                unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        child as u32,
+                        info.as_mut_ptr(),
+                        libc::WEXITED | libc::WNOWAIT,
+                    )
+                },
+                0
+            );
+        }
+        Ok("supervisor") => {
+            // Adopt the zombie in this isolated subprocess so we can reap it.
+            assert_eq!(
+                unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) },
+                0
+            );
+            let report = run_external_mock_sweep(SweepWorkload::Command {
+                program: "env".into(),
+                args: vec![
+                    format!("{MODE}=launcher"),
+                    executable.to_str().unwrap().into(),
+                    "--exact".into(),
+                    TEST.into(),
+                ],
+            });
+            let mut status = 0;
+            assert!(unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) } > 0);
+            assert!(libc::WIFEXITED(status));
+            assert_eq!(libc::WEXITSTATUS(status), 0);
+            assert_eq!(
+                report.results[0].status,
+                SweepStepStatus::Passed,
+                "{:?}",
+                report.results[0].error
+            );
+        }
+        _ => {
+            let output = Command::new(executable)
+                .args(["--exact", TEST, "--nocapture"])
+                .env(MODE, "supervisor")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_zombie_group_leader_can_have_live_threads() {
+    let stat = |state: char, pgrp: u32, threads: usize| {
+        // Fields 6–19 come between pgrp and num_threads.
+        format!(
+            "42 (name with ) and spaces) {state} 19 {pgrp} {} {threads}",
+            ["0"; 14].join(" ")
+        )
+    };
+    for (state, pgrp, threads, expected) in [
+        ('Z', 42, 1, Some(false)),
+        ('Z', 42, 2, Some(true)),
+        ('T', 42, 1, Some(true)),
+        ('S', 43, 1, None),
+    ] {
+        assert_eq!(
+            runner::group_member_is_live(stat(state, pgrp, threads).as_bytes(), b"42").unwrap(),
+            expected
+        );
     }
 }

@@ -10,10 +10,13 @@ use crate::error::Result;
 use crate::hw::identity::HardwareContext;
 use crate::ops::{co, pm_table};
 use crate::transport::SmuTransport;
+use std::fs;
 use std::hint::black_box;
 use std::io::{self, Read};
+use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -438,16 +441,111 @@ fn spawn_pipe_drain<R: Read + AsRawFd + Send + 'static>(
         })
 }
 
-/// Kill every process in `pgid`. Returns `Ok(true)` if at least one member was
-/// signaled, or `Ok(false)` when the process group was already empty (`ESRCH`).
-fn kill_process_group(pgid: u32) -> io::Result<bool> {
-    // SAFETY: process_group(0) made this child the leader of its own process group.
+enum LauncherState {
+    Running,
+    Exited { success: bool },
+    Stopped(i32),
+}
+
+fn launcher_state(pid: u32) -> io::Result<LauncherState> {
+    let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
+    // SAFETY: waitid writes to infop and WNOWAIT keeps our child's PID reserved.
+    if unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid,
+            info.as_mut_ptr(),
+            libc::WNOHANG | libc::WNOWAIT | libc::WEXITED | libc::WSTOPPED,
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    if unsafe { info.si_pid() } == 0 {
+        return Ok(LauncherState::Running);
+    }
+    let state = match info.si_code {
+        libc::CLD_EXITED => LauncherState::Exited {
+            success: unsafe { info.si_status() } == 0,
+        },
+        libc::CLD_KILLED | libc::CLD_DUMPED => LauncherState::Exited { success: false },
+        libc::CLD_STOPPED | libc::CLD_TRAPPED => {
+            LauncherState::Stopped(unsafe { info.si_status() })
+        }
+        _ => return Err(io::Error::other("unexpected launcher wait status")),
+    };
+    Ok(state)
+}
+
+pub(super) fn group_member_is_live(stat: &[u8], group: &[u8]) -> io::Result<Option<bool>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid workload process stat");
+    // comm can contain spaces and parentheses. The last ')' ends the field.
+    let comm_end = stat.iter().rposition(|&b| b == b')').ok_or_else(invalid)?;
+    let mut fields = stat[comm_end + 1..]
+        .split(|b| b.is_ascii_whitespace())
+        .filter(|field| !field.is_empty());
+    let state = fields.next().ok_or_else(invalid)?;
+    let pgrp = fields.nth(1).ok_or_else(invalid)?;
+    if pgrp != group {
+        return Ok(None);
+    }
+    // A group leader can be a zombie while one of its threads is still active.
+    let threads = fields.nth(14).ok_or_else(invalid)?;
+    Ok(Some(!matches!(state, b"Z" | b"X") || threads != b"1"))
+}
+
+fn group_has_live_member(leader: u32) -> io::Result<bool> {
+    let group = leader.to_string();
+    let procfs = Path::new("/proc");
+    if fs::read_link(procfs.join("self"))? != Path::new(&std::process::id().to_string())
+        || group_member_is_live(
+            &fs::read(procfs.join(&group).join("stat"))?,
+            group.as_bytes(),
+        )? != Some(false)
+    {
+        return Err(io::Error::other(
+            "could not verify the workload leader in procfs",
+        ));
+    }
+    for entry in fs::read_dir(procfs)? {
+        let entry = entry?;
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<libc::pid_t>() else {
+            continue;
+        };
+        if pid == leader as libc::pid_t {
+            continue;
+        }
+        // Other users' stat files can be unreadable even when their PIDs are visible.
+        let pgid = unsafe { libc::getpgid(pid) };
+        if pgid >= 0 && pgid != leader as libc::pid_t {
+            continue;
+        }
+        if pgid < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            continue;
+        }
+        match fs::read(entry.path().join("stat")) {
+            Ok(stat) if group_member_is_live(&stat, group.as_bytes())? == Some(true) => {
+                return Ok(true)
+            }
+            Ok(_) => {}
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ESRCH) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
+fn kill_process_group(pgid: u32) -> io::Result<()> {
+    // SAFETY: called before reaping the child that owns this process-group ID.
     if unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGKILL) } == 0 {
-        return Ok(true);
+        return Ok(());
     }
     let error = io::Error::last_os_error();
     if error.raw_os_error() == Some(libc::ESRCH) {
-        Ok(false)
+        Ok(())
     } else {
         Err(error)
     }
@@ -521,20 +619,34 @@ fn run_external_command<F: FnMut(&SweepProgress)>(
     let mut last_sample = Instant::now() - ctx.sample_interval;
     let mut sampled_once = false;
     let mut cancelled = false;
-    let mut exit_status = None;
+    let mut terminate_group = true;
 
     while command_error.is_none() {
         if ctx.stop_flag.load(Ordering::Relaxed) {
             cancelled = true;
             break;
         }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                exit_status = Some(status);
+        match launcher_state(child.id()) {
+            Ok(LauncherState::Exited { success: true }) => {
+                match group_has_live_member(child.id()) {
+                    Ok(false) => terminate_group = false,
+                    Ok(true) => command_error = Some(
+                        "launcher exited with unfinished workload processes; it must wait for them and return their status".into(),
+                    ),
+                    Err(error) => command_error = Some(format!("could not verify workload completion: {error}")),
+                }
                 break;
             }
-            Ok(None) => {}
+            Ok(LauncherState::Exited { success: false }) => break,
+            Ok(LauncherState::Stopped(signal)) => {
+                command_error = Some(format!("workload stopped on signal {signal}"));
+                break;
+            }
+            Ok(LauncherState::Running) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => {
+                // ECHILD means the PID is no longer reserved by our waitable child.
+                terminate_group = error.raw_os_error() != Some(libc::ECHILD);
                 command_error = Some(format!("failed waiting for command: {error}"));
                 break;
             }
@@ -553,34 +665,19 @@ fn run_external_command<F: FnMut(&SweepProgress)>(
         thread::sleep(poll_slice);
     }
 
-    // Stop any remaining descendants in the workload's process group. If the
-    // launcher already exited cleanly (status 0) while leaving live processes
-    // behind, fail the step rather than recording a false pass.
-    let had_leftover_group = match kill_process_group(child.id()) {
-        Ok(killed) => killed,
-        Err(error) => {
+    if terminate_group {
+        if let Err(error) = kill_process_group(child.id()) {
             command_error
                 .get_or_insert_with(|| format!("could not stop workload process group: {error}"));
             let _ = child.kill();
-            false
         }
-    };
-    if exit_status.is_none() {
-        exit_status = child
-            .wait()
-            .map_err(|error| {
-                command_error.get_or_insert_with(|| format!("failed reaping command: {error}"));
-            })
-            .ok();
-    } else if had_leftover_group
-        && command_error.is_none()
-        && exit_status.is_some_and(|s| s.success())
-    {
-        command_error = Some(
-            "launcher exited with unfinished workload processes; it must wait for them and return their status"
-                .into(),
-        );
     }
+    let exit_status = child
+        .wait()
+        .map_err(|error| {
+            command_error.get_or_insert_with(|| format!("failed reaping command: {error}"));
+        })
+        .ok();
     drain_done.store(true, Ordering::Release);
 
     if !sampled_once && !cancelled {
