@@ -1,6 +1,13 @@
 use super::*;
 use std::fs;
 
+fn x86_target(kernel: &str) -> dkms::DkmsTarget<'_> {
+    dkms::DkmsTarget {
+        kernel,
+        arch: "x86_64",
+    }
+}
+
 fn dkms_output(ok: bool, stdout: &str) -> std::process::Output {
     use std::os::unix::process::ExitStatusExt;
     std::process::Output {
@@ -20,7 +27,7 @@ fn dkms_build_failure_does_not_replace_or_unload_the_previous_module() {
     let result = dkms::replace_dkms_version(
         "new",
         Some("old"),
-        "kernel-new",
+        x86_target("kernel-new"),
         true,
         |bin, args| {
             commands.push(format!("{bin} {}", args.join(" ")));
@@ -29,37 +36,43 @@ fn dkms_build_failure_does_not_replace_or_unload_the_previous_module() {
         || panic!("a failed build must never reach activation"),
     );
     assert!(result.unwrap_err().to_string().contains("dkms build"));
-    assert_eq!(commands, ["dkms build -m ryzen_smu -v new -k kernel-new"]);
+    assert_eq!(
+        commands,
+        ["dkms build -m ryzen_smu -v new -k kernel-new -a x86_64"]
+    );
 }
 
 #[test]
 fn replacing_an_untracked_working_module_requires_a_known_fallback() {
-    let status = "ryzen_smu/old, kernel-old, x86_64: installed\n";
-    assert!(dkms::previous_for_replacement(true, Some(status), "kernel-new").is_err());
+    let status = concat!(
+        "ryzen_smu/old, kernel-old, x86_64: installed\n",
+        "ryzen_smu/foreign, kernel-new, i686: installed\n",
+    );
+    assert!(dkms::previous_for_replacement(true, Some(status), x86_target("kernel-new")).is_err());
     assert_eq!(
-        dkms::previous_for_replacement(true, Some(status), "kernel-old").unwrap(),
+        dkms::previous_for_replacement(true, Some(status), x86_target("kernel-old")).unwrap(),
         Some("old"),
     );
     assert_eq!(
-        dkms::previous_for_replacement(false, None, "kernel-new").unwrap(),
+        dkms::previous_for_replacement(false, None, x86_target("kernel-new")).unwrap(),
         None
     );
 }
 
 #[test]
-fn cleanup_never_removes_candidates_installed_on_another_kernel() {
+fn cleanup_never_removes_candidates_installed_for_another_kernel_or_architecture() {
     let fixture = tempfile::tempdir().unwrap();
     let candidate = fixture.path().join("candidate");
     fs::create_dir(&candidate).unwrap();
-    let result = dkms::discard_unused_candidate("candidate", &candidate, |_, args| {
-        assert_eq!(args[0], "status");
-        Ok(dkms_output(
-            true,
-            "ryzen_smu/candidate, other-kernel, x86_64: installed\n",
-        ))
-    });
-    assert!(result.unwrap_err().to_string().contains("still installed"));
-    assert!(candidate.is_dir());
+    for installed_target in ["other-kernel, x86_64", "kernel-new, i686", "kernel-new"] {
+        let result = dkms::discard_unused_candidate("candidate", &candidate, |_, args| {
+            assert_eq!(args, ["status", "-m", "ryzen_smu", "-v", "candidate"]);
+            let status = format!("ryzen_smu/candidate, {installed_target}: installed\n");
+            Ok(dkms_output(true, &status))
+        });
+        assert!(result.unwrap_err().to_string().contains("still installed"));
+        assert!(candidate.is_dir());
+    }
 }
 
 #[test]
@@ -105,26 +118,29 @@ fn temporary_parent_requires_trusted_ancestors_and_fallback() {
 }
 
 #[test]
-fn dkms_rolls_back_to_the_installed_version_for_the_affected_kernel() {
+fn dkms_rolls_back_to_the_installed_version_for_the_affected_target() {
     let modules = concat!(
         "ryzen_smu/other, kernel-old, x86_64: installed\n",
         "ryzen_smu/candidate, kernel-new, x86_64: built\n",
         "ryzen_smu/old, kernel-new, x86_64: installed (Original modules exist)\n",
     );
-    let previous = dkms::installed_version_for_kernel(modules, "kernel-new");
+    let previous = dkms::installed_version_for_target(modules, x86_target("kernel-new"));
     assert_eq!(previous, Some("old"));
     let commands = std::cell::RefCell::new(Vec::new());
     let mut load_attempts = 0;
     let result = dkms::replace_dkms_version(
         "candidate",
         previous,
-        "kernel-new",
+        x86_target("kernel-new"),
         true,
         |bin, args| {
             commands
                 .borrow_mut()
                 .push(format!("{bin} {}", args.join(" ")));
-            let status = "ryzen_smu/candidate, kernel-new, x86_64: installed\n";
+            let status = concat!(
+                "ryzen_smu/old, kernel-new, i686: installed\n",
+                "ryzen_smu/candidate, kernel-new, x86_64: installed\n",
+            );
             Ok(dkms_output(
                 true,
                 if args[0] == "status" { status } else { "" },
@@ -149,13 +165,13 @@ fn dkms_rolls_back_to_the_installed_version_for_the_affected_kernel() {
     assert_eq!(
         commands.into_inner(),
         [
-            "dkms build -m ryzen_smu -v candidate -k kernel-new",
-            "dkms install -m ryzen_smu -v candidate -k kernel-new --force",
+            "dkms build -m ryzen_smu -v candidate -k kernel-new -a x86_64",
+            "dkms install -m ryzen_smu -v candidate -k kernel-new -a x86_64 --force",
             "modprobe -r ryzen_smu",
             "activate",
-            "dkms status -m ryzen_smu -k kernel-new",
+            "dkms status -m ryzen_smu -k kernel-new -a x86_64",
             "modprobe -r ryzen_smu",
-            "dkms install -m ryzen_smu -v old -k kernel-new --force",
+            "dkms install -m ryzen_smu -v old -k kernel-new -a x86_64 --force",
             "activate",
         ]
     );
@@ -438,22 +454,98 @@ fn computes_blocks_unsigned_modules_and_remediation_hint() {
 fn dkms_installed_version_parses_dkms_2_8_and_3_x_formats() {
     let dkms_2_8 = concat!(
         "ryzen_smu, 0.2.1, 5.15.0-112-generic, x86_64: built\n",
+        "ryzen_smu, 0.2.0, 5.15.0-112-generic, i686: installed\n",
         "ryzen_smu, 0.2.2, 5.15.0-112-generic, x86_64: installed\n",
     );
     assert_eq!(
-        dkms::installed_version_for_kernel(dkms_2_8, "5.15.0-112-generic"),
+        dkms::installed_version_for_target(dkms_2_8, x86_target("5.15.0-112-generic")),
         Some("0.2.2")
     );
     assert_eq!(
-        dkms::previous_for_replacement(true, Some(dkms_2_8), "5.15.0-112-generic").unwrap(),
+        dkms::previous_for_replacement(true, Some(dkms_2_8), x86_target("5.15.0-112-generic"))
+            .unwrap(),
         Some("0.2.2")
     );
 
-    let dkms_3_x = "ryzen_smu/0.2.2, 6.12.0-arch1, x86_64: installed (Original modules exist)\n";
+    let dkms_3_x = concat!(
+        "ryzen_smu/0.2.0, 6.12.0-arch1, i686: installed\n",
+        "ryzen_smu/0.2.2, 6.12.0-arch1, x86_64: installed (Original modules exist)\n",
+    );
     assert_eq!(
-        dkms::installed_version_for_kernel(dkms_3_x, "6.12.0-arch1"),
+        dkms::installed_version_for_target(dkms_3_x, x86_target("6.12.0-arch1")),
         Some("0.2.2")
     );
+}
+
+#[test]
+fn dkms_uses_the_rpm_kernel_owner_or_native_architecture() {
+    for (distro, rpm_ok, owners, expected) in [
+        (
+            DistroFamily::Fedora,
+            true,
+            "filesystem x86_64\nkernel-core i686\n",
+            "i686",
+        ),
+        (
+            DistroFamily::OpenSuse,
+            true,
+            "kernel-firmware noarch\nkernel-default i586\n",
+            "i586",
+        ),
+        (
+            DistroFamily::Fedora,
+            true,
+            "kernel-firmware noarch\nfilesystem i686\n",
+            "x86_64",
+        ),
+        (
+            DistroFamily::Fedora,
+            true,
+            "kernel-core i686\nkernel x86_64\n",
+            "x86_64",
+        ),
+        (
+            DistroFamily::OpenSuse,
+            false,
+            "kernel-default i586\n",
+            "x86_64",
+        ),
+        (DistroFamily::Arch, true, "kernel i686\n", "x86_64"),
+    ] {
+        let mut commands = Vec::new();
+        let arch = dkms::dkms_arch_for_kernel(distro, "kernel-new", |command, args| {
+            commands.push(command.to_owned());
+            match command {
+                "rpm" => {
+                    assert_eq!(
+                        args,
+                        [
+                            "-qf",
+                            "--qf",
+                            r"%{NAME} %{ARCH}\n",
+                            "/lib/modules/kernel-new"
+                        ]
+                    );
+                    Ok(dkms_output(rpm_ok, owners))
+                }
+                "uname" => {
+                    assert_eq!(args, ["-m"]);
+                    Ok(dkms_output(true, "x86_64\n"))
+                }
+                _ => panic!("unexpected command {command}"),
+            }
+        })
+        .unwrap();
+        assert_eq!(arch, expected);
+        assert_eq!(
+            commands.contains(&"rpm".to_string()),
+            distro != DistroFamily::Arch
+        );
+        assert_eq!(
+            commands.contains(&"uname".to_string()),
+            expected == "x86_64"
+        );
+    }
 }
 
 #[test]

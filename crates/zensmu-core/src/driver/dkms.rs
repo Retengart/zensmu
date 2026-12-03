@@ -400,7 +400,54 @@ fn stage_dkms_tree(src_dir: &Path, version: &str) -> Result<PathBuf> {
     stage_dkms_tree_in(Path::new("/usr/src"), src_dir, version)
 }
 
-fn installed_entry(line: &str) -> Option<(&str, &str)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct DkmsTarget<'a> {
+    pub kernel: &'a str,
+    pub arch: &'a str,
+}
+
+fn native_arch(arch: &str) -> bool {
+    !arch.is_empty()
+        && arch != "noarch"
+        && arch.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn rpm_kernel_arch(owners: &str) -> Option<&str> {
+    let mut arches = owners.lines().filter_map(|line| {
+        let (name, arch) = line.trim().split_once(char::is_whitespace)?;
+        let arch = arch.trim();
+        ((name == "kernel" || name.starts_with("kernel-")) && native_arch(arch)).then_some(arch)
+    });
+    let arch = arches.next()?;
+    arches.all(|other| other == arch).then_some(arch)
+}
+
+pub(super) fn dkms_arch_for_kernel(
+    distro: DistroFamily,
+    kernel: &str,
+    mut run: impl FnMut(&str, &[&str]) -> Result<Output>,
+) -> Result<String> {
+    if matches!(distro, DistroFamily::Fedora | DistroFamily::OpenSuse) {
+        let module_dir = format!("/lib/modules/{kernel}");
+        let owners = run("rpm", &["-qf", "--qf", r"%{NAME} %{ARCH}\n", &module_dir]);
+        if let Some(owners) = owners.ok().filter(|output| output.status.success()) {
+            if let Some(arch) = rpm_kernel_arch(&String::from_utf8_lossy(&owners.stdout)) {
+                return Ok(arch.to_owned());
+            }
+        }
+    }
+    let output = run("uname", &["-m"])?;
+    let arch = String::from_utf8_lossy(&output.stdout);
+    if output.status.success() && native_arch(arch.trim()) {
+        Ok(arch.trim().to_owned())
+    } else {
+        Err(Error::InvalidInput(
+            "could not determine the DKMS architecture".into(),
+        ))
+    }
+}
+
+fn installed_entry(line: &str) -> Option<(&str, DkmsTarget<'_>)> {
     let (entry, state) = line.split_once(':')?;
     if state.split_whitespace().next() != Some("installed") {
         return None;
@@ -416,28 +463,34 @@ fn installed_entry(line: &str) -> Option<(&str, &str)> {
     } else {
         return None;
     };
+    // An installed row without an architecture still protects a registration from --all.
+    let arch = fields.next().unwrap_or_default();
     if version.is_empty() || kernel.is_empty() {
         return None;
     }
-    Some((version, kernel))
+    Some((version, DkmsTarget { kernel, arch }))
 }
 
-pub(super) fn installed_version_for_kernel<'a>(status: &'a str, kernel: &str) -> Option<&'a str> {
+pub(super) fn installed_version_for_target<'a>(
+    status: &'a str,
+    target: DkmsTarget<'_>,
+) -> Option<&'a str> {
     status
         .lines()
         .filter_map(installed_entry)
-        .find_map(|(version, target)| (target == kernel).then_some(version))
+        .find_map(|(version, installed)| (installed == target).then_some(version))
 }
 
 pub(super) fn previous_for_replacement<'a>(
     module_present: bool,
     status: Option<&'a str>,
-    kernel: &str,
+    target: DkmsTarget<'_>,
 ) -> Result<Option<&'a str>> {
-    let previous = status.and_then(|status| installed_version_for_kernel(status, kernel));
+    let previous = status.and_then(|status| installed_version_for_target(status, target));
     if module_present && previous.is_none() {
         return Err(Error::InvalidInput(format!(
-            "cannot safely replace the existing ryzen_smu module for {kernel}: no installed DKMS version available for rollback",
+            "cannot safely replace the existing ryzen_smu module for {} ({}): no installed DKMS version available for rollback",
+            target.kernel, target.arch,
         )));
     }
     Ok(previous)
@@ -463,7 +516,7 @@ where
 pub(super) fn replace_dkms_version<F, G>(
     candidate: &str,
     previous: Option<&str>,
-    kernel: &str,
+    target: DkmsTarget<'_>,
     was_loaded: bool,
     mut run: F,
     mut activate: G,
@@ -472,10 +525,21 @@ where
     F: FnMut(&str, &[&str]) -> Result<Output>,
     G: FnMut() -> Result<()>,
 {
+    let DkmsTarget { kernel, arch } = target;
     checked_command(
         &mut run,
         "dkms",
-        &["build", "-m", "ryzen_smu", "-v", candidate, "-k", kernel],
+        &[
+            "build",
+            "-m",
+            "ryzen_smu",
+            "-v",
+            candidate,
+            "-k",
+            kernel,
+            "-a",
+            arch,
+        ],
     )?;
 
     let mut attempted_load = false;
@@ -491,6 +555,8 @@ where
                 candidate,
                 "-k",
                 kernel,
+                "-a",
+                arch,
                 "--force",
             ],
         )?;
@@ -505,9 +571,12 @@ where
         return result;
     };
     let restored = (|| {
-        let status = run("dkms", &["status", "-m", "ryzen_smu", "-k", kernel]);
+        let status = run(
+            "dkms",
+            &["status", "-m", "ryzen_smu", "-k", kernel, "-a", arch],
+        );
         let still_installed = status.ok().filter(|o| o.status.success()).is_some_and(|o| {
-            installed_version_for_kernel(&String::from_utf8_lossy(&o.stdout), kernel)
+            installed_version_for_target(&String::from_utf8_lossy(&o.stdout), target)
                 == Some(previous)
         });
         let unload_candidate = if attempted_load {
@@ -528,6 +597,8 @@ where
                     previous,
                     "-k",
                     kernel,
+                    "-a",
+                    arch,
                     "--force",
                 ],
             )?;
@@ -688,10 +759,17 @@ pub(super) fn sync_bundled_dkms(
         ));
     }
 
+    let arch = dkms_arch_for_kernel(before.distro_family, &before.kernel_release, |cmd, args| {
+        run_cmd(cmd, args, &[])
+    })?;
+    let target = DkmsTarget {
+        kernel: &before.kernel_release,
+        arch: &arch,
+    };
     let previous = match previous_for_replacement(
         before.loaded || before.module_installed,
         before.dkms_status.as_deref(),
-        &before.kernel_release,
+        target,
     ) {
         Ok(prev) => prev,
         Err(_) => {
@@ -734,7 +812,7 @@ pub(super) fn sync_bundled_dkms(
         force: false,
         dry_run,
     };
-    let mut out = install_via_dkms(sysfs_path, before, &opts, false, false)?;
+    let mut out = install_dkms_for_target(sysfs_path, before, &opts, false, false, target)?;
     out.action = "sync".to_string();
     Ok(out)
 }
@@ -746,6 +824,31 @@ pub(super) fn install_via_dkms(
     force_upstream: bool,
     install_prereqs: bool,
 ) -> Result<DriverActionOutput> {
+    let arch = dkms_arch_for_kernel(before.distro_family, &before.kernel_release, |cmd, args| {
+        run_cmd(cmd, args, &[])
+    })?;
+    let target = DkmsTarget {
+        kernel: &before.kernel_release,
+        arch: &arch,
+    };
+    install_dkms_for_target(
+        sysfs_path,
+        before,
+        opts,
+        force_upstream,
+        install_prereqs,
+        target,
+    )
+}
+
+fn install_dkms_for_target(
+    sysfs_path: &Path,
+    before: &DriverStatus,
+    opts: &DriverInstallOptions,
+    force_upstream: bool,
+    install_prereqs: bool,
+    target: DkmsTarget<'_>,
+) -> Result<DriverActionOutput> {
     let bundled_dir = Path::new(BUNDLED_DKMS_SRC_DIR);
     let use_bundled = !force_upstream && bundled_dir.join("dkms.conf").is_file();
     let method_label = if use_bundled { "dkms" } else { "source" };
@@ -753,7 +856,7 @@ pub(super) fn install_via_dkms(
     let previous = previous_for_replacement(
         before.loaded || before.module_installed,
         before.dkms_status.as_deref(),
-        &before.kernel_release,
+        target,
     )?;
 
     let mut steps = Vec::new();
@@ -941,7 +1044,7 @@ pub(super) fn install_via_dkms(
         if let Err(error) = replace_dkms_version(
             &smu_ver,
             previous,
-            &before.kernel_release,
+            target,
             before.loaded,
             |command, args| run_cmd(command, args, &[]),
             || load_driver(sysfs_path, false, false).map(|_| ()),
